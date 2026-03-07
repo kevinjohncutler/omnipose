@@ -10,6 +10,7 @@ from aicsimageio import AICSImage
 from ..transforms.normalize import normalize99
 from ..transforms.tiles import unaugment_tiles_ND, average_tiles_ND, make_tiles_ND
 from ..transforms.zoom import torch_zoom
+from ..io.imio import imread
 
 
 class eval_loader(torch.utils.data.DataLoader):
@@ -141,9 +142,7 @@ class eval_set(torch.utils.data.Dataset):
             img = self.data[idx]
         elif self.list:
             if self.files:
-                # For files, we need to peek at the shape
-                # This is expensive, so we might want to cache this
-                img = AICSImage(self.data[idx]).get_image_data("YX", out_of_memory=True).squeeze()
+                img = imread(self.data[idx])
             else:
                 img = self.data[idx]
         elif self.aics:
@@ -304,8 +303,7 @@ class eval_set(torch.utils.data.Dataset):
 
             for i, index in enumerate(inds):
                 if self.files:
-                    file = self.data[index]
-                    img = AICSImage(file).get_image_data("YX", out_of_memory=True).squeeze()
+                    img = imread(self.data[index])
                 else:
                     img = self.data[index]
 
@@ -505,7 +503,10 @@ class eval_set(torch.utils.data.Dataset):
         pads = pads[::-1]
 
         if any(p > 0 for p in pads):
-            padded = torch.nn.functional.pad(img.unsqueeze(0), pads, mode=self.pad_mode).squeeze(0)
+            # Always use constant padding here: reflect/symmetric modes require
+            # padding < input_size, which may fail when aligning images of very
+            # different sizes.  self.pad_mode is for network context padding only.
+            padded = torch.nn.functional.pad(img.unsqueeze(0), pads, mode='constant', value=0).squeeze(0)
         else:
             padded = img
 
