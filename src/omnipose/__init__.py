@@ -1,6 +1,6 @@
 """Omnipose core package."""
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"
 
 from .pkg import enable_submodules
 
