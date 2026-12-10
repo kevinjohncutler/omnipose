@@ -127,7 +127,16 @@ def test_eval_dataset_branch(monkeypatch):
 
 def test_eval_dataset_branch_with_tile(monkeypatch):
     model = make_stub_model()
-    model.net = lambda x: (x.new_zeros((x.shape[0], model.nclasses, *x.shape[-2:])),)
+
+    class _Net:
+        def eval(self):
+            # the tiled path puts the network in evaluation mode before calling it
+            return self
+
+        def __call__(self, x):
+            return (x.new_zeros((x.shape[0], model.nclasses, *x.shape[-2:])),)
+
+    model.net = _Net()
 
     def fake_compute_masks(dP, dist, **_):
         mask = np.zeros(dist.shape, dtype=np.int32)

@@ -96,6 +96,10 @@ def test_eval_set_run_tiled():
         def __init__(self):
             self.net = self
 
+        def eval(self):
+            # the tiled path puts the network in evaluation mode before calling it
+            return self
+
         def __call__(self, x):
             out = torch.ones((x.shape[0], self.nclasses, *x.shape[-2:]), device=x.device)
             return (out,)

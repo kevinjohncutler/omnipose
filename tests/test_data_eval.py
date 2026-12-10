@@ -5,6 +5,10 @@ from omnipose.data import eval as eval_mod
 
 
 class DummyNet:
+    def eval(self):
+        # the tiled path puts the network in evaluation mode before calling it
+        return self
+
     def __call__(self, batch):
         # return tuple like torch model (y, aux)
         y = torch.zeros((batch.shape[0], 3, *batch.shape[-2:]), device=batch.device)
