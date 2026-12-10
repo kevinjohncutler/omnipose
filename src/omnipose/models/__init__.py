@@ -137,6 +137,9 @@ class OmniModel:
 
         if self.pretrained_model and len(self.pretrained_model)==1:
             self.net.load_model(self.pretrained_model[0], cpu=(not self.gpu))
+            # Loaded weights are for inference until train() says otherwise
+            # (train() calls self.net.train() itself).
+            self.net.eval()
 
 
         ostr = ['off', 'on']

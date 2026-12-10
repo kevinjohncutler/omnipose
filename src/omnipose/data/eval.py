@@ -371,6 +371,12 @@ class eval_set(torch.utils.data.Dataset):
         B, *DIMS = batch.shape
         YF = torch.zeros((B, model.nclasses, *DIMS[1:]), device=batch.device)
 
+        # Inference must run in evaluation mode. A freshly constructed network is in
+        # training mode, and this path calls ``model.net`` directly (not
+        # ``model.run_network``, which sets it): without this, batch norm used each
+        # batch of tiles' own statistics AND overwrote the loaded running statistics.
+        model.net.eval()
+
         for b, imgi in enumerate(batch):
             IMG, subs, shape, inds = make_tiles_ND(imgi,
                                                    bsize=bsize,
