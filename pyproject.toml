@@ -42,7 +42,7 @@ dependencies = [
     "cmap",
     # Grid DBSCAN with the dbscan package's call, exact against scikit-learn in
     # any dimension; wheels for Linux, macOS, and Windows (x86 and ARM).
-    "ndbscan>=1.0.0",
+    "ndbscan>=1.0.2",
     "imagecodecs",
     "opensimplex",      # ND simplex noise for illumination augmentation
     "dask",
