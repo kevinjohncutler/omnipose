@@ -15,4 +15,3 @@ def test_omnipose_gpu_env_vars():
     """omnipose.gpu sets OMP_NUM_THREADS on ARM."""
     if gpu_mod.ARM:
         assert os.environ.get("OMP_NUM_THREADS") == "1"
-        assert os.environ.get("PARLAY_NUM_THREADS") == "1"

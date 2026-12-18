@@ -16,6 +16,5 @@ gpu_logger = get_logger('gpu', color='#ff0055')
 # ARM-specific GUI workaround (must run before torch import)
 if 'arm' in platform.processor():
     os.environ.setdefault('OMP_NUM_THREADS', '1')
-    os.environ.setdefault('PARLAY_NUM_THREADS', '1')
 
 from ocdkit.utils.gpu import *
