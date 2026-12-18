@@ -1,20 +1,50 @@
 from __future__ import annotations
 from .imports import *
 
+import functools
+import importlib.util
 from typing import List
 import torch.nn.functional as F
 from scipy.special import expit
 
 
+@functools.cache
+def _inductor_compiles_for(device: torch.device) -> bool:
+    """Whether torch.compile's default backend (Inductor) can generate code for device.
+
+    Inductor compiles CUDA and ROCm kernels with Triton, so it needs the triton
+    package (Linux wheels of PyTorch bring it, Windows wheels do not) and, on
+    NVIDIA, compute capability 7.0 or newer (Pascal cards such as the GTX 1070 are
+    6.x). Without either, the first call of a compiled function raises
+    GPUTooOldForTriton or TritonMissing. MPS and CPU tensors stay eager.
+    """
+    if device.type != "cuda":
+        return False
+    if torch.version.hip is None and torch.cuda.get_device_capability(device) < (7, 0):
+        return False
+    return importlib.util.find_spec("triton") is not None
+
+
 def _maybe_compile(fn):
-    """Apply torch.compile only when the Inductor backend is available (CUDA).
-    MPS and some CPU builds don't support it, so we fall back to eager."""
+    """torch.compile fn for the devices Inductor supports, eager everywhere else.
+
+    The choice is made per call from the first argument's device. Compilation is
+    lazy, so deciding when fn is defined (for example from
+    torch.cuda.is_available()) cannot tell whether it will succeed.
+    """
     try:
-        if torch.cuda.is_available():
-            return torch.compile(fn)
-    except Exception:
-        pass
-    return fn
+        compiled = torch.compile(fn)
+    except Exception:  # a PyTorch build or Python version without Dynamo
+        return fn
+
+    @functools.wraps(fn)
+    def run(x, *args, **kwargs):
+        # Inside another compiled function, let that trace inline fn.
+        if not torch.compiler.is_compiling() and _inductor_compiles_for(x.device):
+            return compiled(x, *args, **kwargs)
+        return fn(x, *args, **kwargs)
+
+    return run
 
 
 
