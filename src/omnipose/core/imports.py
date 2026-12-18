@@ -19,7 +19,7 @@ import fastremap
 import edt
 from numba import njit
 from tqdm import trange
-from dbscan import DBSCAN as new_DBSCAN
+from ndbscan import DBSCAN as new_DBSCAN
 
 from .. import utils
 from ..utils import get_module, Result
