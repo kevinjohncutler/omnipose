@@ -2,11 +2,13 @@ from .imports import *
 
 
 def fill_holes_and_remove_small_masks(masks, min_size=None, max_size=None, hole_size=3, dim=2):
-    """Discard masks outside [min_size, max_size], fill holes, and renumber the masks 1..N (N-D).
+    """Discard masks outside [min_size, max_size], fill small holes, and renumber the masks 1..N (N-D).
 
-    A hole is background fully enclosed by foreground (all masks together, face connectivity), and each hole
-    voxel takes the label of its nearest foreground voxel (Euclidean). A mask enclosed by another mask is kept,
-    not absorbed. ``hole_size > 0`` turns hole filling on; its value is not used as a size limit.
+    A hole is background fully enclosed by foreground (all masks together, face connectivity). It is filled
+    when its size is at most ``hole_size`` percent of the smallest mask bordering it, so a pinhole inside a
+    cell is filled while a gap enclosed by several touching cells is kept. Each voxel of a filled hole takes
+    the label of its nearest foreground voxel (Euclidean). A mask enclosed by another mask is kept, not
+    absorbed. ``hole_size=0`` turns hole filling off.
 
     Each hole is filled from a distance transform of its own bounding box padded by one voxel, which always
     contains its nearest foreground voxel, so the result equals one transform over the whole image at a
@@ -53,13 +55,26 @@ def fill_holes_and_remove_small_masks(masks, min_size=None, max_size=None, hole_
         hole[np.take(bg, -1, axis=ax)] = False
     if not hole.any():
         return out
+    # Size limit: hole_size percent of the smallest bordering mask. A hole's face neighbors are all foreground,
+    # and a hole never touches the border, so a flat offset by one stride stays on the same image line.
     size = np.bincount(bg.ravel(), minlength=n + 1)
-    single = hole & (size == 1)
+    area = np.bincount(out.ravel())
+    p = np.flatnonzero(hole[bg.ravel()])
+    hid = bg.ravel()[p]
+    smallest = np.full(n + 1, np.iinfo(np.int64).max, np.int64)
+    for stride in np.array(out.strides) // out.itemsize:
+        for q in (p - stride, p + stride):
+            lab = out.ravel()[q]
+            ok = lab > 0
+            np.minimum.at(smallest, hid[ok], area[lab[ok]])
+    hole &= size * 100 <= hole_size * smallest
+    if not hole.any():
+        return out
     multi = np.flatnonzero(hole & (size > 1))
-    if single.any():
+    p = p[hole[hid] & (size[hid] == 1)]
+    if len(p):
         # A one-voxel hole has only foreground face neighbors, all at distance 1; take the one the Euclidean
         # feature transform picks on that tie (the -1 neighbor along the last axis).
-        p = np.flatnonzero(single[bg.ravel()])
         out.ravel()[p] = out.ravel()[p - 1]
     if len(multi) > out.size // 1000:  # very many holes: one transform beats one per hole
         _, idx = distance_transform_edt(~fg, return_indices=True)
