@@ -52,6 +52,27 @@ class OmniModel:
     dim: int (optional)
         number of spatial dimensions of the network (2 or 3)
 
+    arch: str (optional, default None)
+        'unet' (UnetND) or 'eq-unet' (networks.equivariant.EquivariantUnetND, whose predictions transform
+        exactly with the image under the chosen symmetry group). A saved eq-unet model carries its architecture
+        in the file and is rebuilt from it; files without that header load as UnetND.
+
+    group: str (optional, default None)
+        eq-unet symmetry group: 'd4' (2D default: 90-degree rotations and flips), 'd4z2' (3D default: in-plane
+        d4 plus a depth flip, for anisotropic voxels), 'oh' (all 48 cube symmetries, isotropic 3D only), 'flips'.
+
+    fixed_axes: tuple of int (optional, default ())
+        eq-unet: axes the symmetry group leaves alone (no swaps, no flips), e.g. (0,) for a leading time axis.
+        'd4' and 'd4z2' already act only on the trailing two or three axes.
+
+    eq_backend: str (optional, default 'auto')
+        eq-unet convolution backend: 'torch' (PyTorch's 2D/3D ops), 'torchnd' (torchnd's N-dimensional ops,
+        1 to 4 spatial dims), or 'auto'.
+
+    eq_width: str or float (optional, default 'same-channels')
+        eq-unet width: 'same-channels' (UnetND's channel counts, about |G| times fewer parameters), 'between'
+        (2x the channels), 'same-params' (sqrt(|G|) times the channels), or a channel multiplier.
+
     Built-in models are stored in ``~/.cellpose/models``; set the
     ``CELLPOSE_LOCAL_MODELS_PATH`` environment variable before importing
     ``omnipose.models`` to use a different directory.
@@ -63,6 +84,11 @@ class OmniModel:
                  model_type=None, net_avg=True, use_torch=True,
                  device=None, **kwargs):
 
+        arch = kwargs.pop('arch', None)
+        group = kwargs.pop('group', None)
+        eq_width = kwargs.pop('eq_width', 'same-channels')
+        fixed_axes = kwargs.pop('fixed_axes', ())
+        eq_backend = kwargs.pop('eq_backend', 'auto')
         if isinstance(pretrained_model, np.ndarray):
             pretrained_model = list(pretrained_model)
         elif isinstance(pretrained_model, str):
@@ -139,8 +165,28 @@ class OmniModel:
         net_kwargs["residual_on"] = residual_on
         net_kwargs["style_on"] = style_on
         net_kwargs["concatenation"] = concatenation
-        self.net = UnetND(self.nbase, self.nclasses, **net_kwargs).to(self.device)
-        models_logger.info(f'u-net config: {self.nbase, self.nclasses, self.dim}')
+        header = None
+        if pretrained_model and len(pretrained_model) == 1 and os.path.isfile(str(pretrained_model[0])):
+            header = read_arch(pretrained_model[0])
+        if header is not None:
+            arch, group, eq_width = header['arch'], header['group'], header['eq_width']
+            fixed_axes = tuple(header.get('fixed_axes', ()))
+            if list(header['nbase']) != list(self.nbase) or header['nout'] != self.nclasses or header['dim'] != self.dim:
+                raise ValueError(f"model file was saved for nbase {header['nbase']}, nout {header['nout']}, "
+                                 f"dim {header['dim']}; this model has {self.nbase}, {self.nclasses}, {self.dim}")
+        self.arch = arch or 'unet'
+        if self.arch == 'eq-unet':
+            self.net = EquivariantUnetND(self.nbase, self.nclasses, group=group, eq_width=eq_width,
+                                         fixed_axes=fixed_axes, backend=eq_backend, **net_kwargs).to(self.device)
+            self.group, self.eq_width = self.net.group, self.net.eq_width
+            models_logger.info(f'equivariant u-net config: group {self.group} ({self.net.gb.G} orientations), '
+                               f'features {self.net.features}, nclasses {self.nclasses}, dim {self.dim}')
+        elif self.arch == 'unet':
+            self.group = self.eq_width = None
+            self.net = UnetND(self.nbase, self.nclasses, **net_kwargs).to(self.device)
+            models_logger.info(f'u-net config: {self.nbase, self.nclasses, self.dim}')
+        else:
+            raise ValueError(f"arch must be 'unet' or 'eq-unet', got {self.arch!r}")
 
 
         self.unet = False
@@ -162,6 +208,8 @@ class OmniModel:
                                                                                    self.nclasses-(self.dim-1), # "abstract"
                                                                                    self.nchan,
                                                                                    self.dim)
+        if self.arch == 'eq-unet':
+            self.net_type += f'_eq-{self.group}'
 
         # Store GPU count for use in _train_net (DataParallel is applied there,
         # only when calibration shows it's faster than single-GPU at the given batch/image size).

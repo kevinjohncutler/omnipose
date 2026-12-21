@@ -1100,6 +1100,13 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         else:
             LR = self.learning_rate_const * np.ones(self.n_epochs)
         self.learning_rate = LR
+    # networks with tied weights (EquivariantUnetND) take a smaller learning rate for the same schedule
+    lr_scale = float(getattr(_bare_net(self.net), 'lr_scale', 1.0))
+    if lr_scale != 1.0:
+        self.learning_rate = np.asarray(self.learning_rate, dtype=float) * lr_scale
+        self.learning_rate_const = float(self.learning_rate_const) * lr_scale   # what the LR log line reports
+        models_logger.info(f'>>>> learning rate x {lr_scale:g} for this network (tied weights; peak '
+                           f'{float(np.max(self.learning_rate)):.4g})')
 
     self.batch_size = batch_size
     # channels-last before the optimizer exists, so its state (momentum buffers) takes the same order

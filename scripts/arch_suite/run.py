@@ -108,13 +108,19 @@ UNET_VARIANTS = {
     "unet-nostyle": dict(style_on=False),
     "unet-nores": dict(residual_on=False),
     "unet-zeropad": {},
+    # symmetry-equivariant U-Net (networks/equivariant.py); width: same-channels, between (2x), same-params
+    **{f"eq-{g}{suffix}": dict(arch="eq-unet", group=g, eq_width=w)
+       for g in ("d4", "d4z2", "flips")
+       for suffix, w in (("", "same-channels"), ("-between", "between"), ("-sameparams", "same-params"))},
 }
 
 
 def make_model(a, cfg):
     """OmniModel with the requested network (shipped variant or nets.py candidate)."""
     from omnipose import models
-    kw = UNET_VARIANTS.get(a.arch, {})
+    kw = dict(UNET_VARIANTS.get(a.arch, {}))
+    if kw.get("arch") == "eq-unet" and getattr(a, "eq_backend", None):
+        kw["eq_backend"] = a.eq_backend
     model = models.OmniModel(gpu=True, pretrained_model=False, model_type=None, nclasses=cfg["nclasses"],
                              nchan=cfg["nchan"], dim=cfg["dim"], omni=True,
                              allow_blank_masks=cfg.get("allow_blank_masks", False), **kw)
@@ -403,6 +409,8 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--amp", action="store_true")
     ap.add_argument("--cuda_graph", action="store_true", help="training step as a CUDA graph (NVIDIA)")
+    ap.add_argument("--eq_backend", default=None, choices=["auto", "torch", "torchnd"],
+                    help="equivariant presets: PyTorch's 2D/3D ops or torchnd's N-D ops (default auto)")
     ap.add_argument("--gpus", default=None,
                     help="multi-GPU training (DistributedDataParallel): a count (2) or device ids (0,1); "
                          "--batch_size is per GPU")
