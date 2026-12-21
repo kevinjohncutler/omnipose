@@ -264,8 +264,10 @@ class SSL_Norm(torch.nn.Module):
         
     def forward(self,x,y,dist,w,bd): # y is GT, x is predicted 
         eps = 1e-12
-        magX = torch_norm(x,dim=1)
-        magY = torch_norm(y,dim=1)
+        # vector_norm's backward is zero at a zero vector, where sqrt's is infinite (0 * inf = NaN). An
+        # equivariant network predicts exactly zero flow wherever the image is locally symmetric (flat background).
+        magX = torch.linalg.vector_norm(x, dim=1)
+        magY = torch.linalg.vector_norm(y, dim=1)
         denom = torch.multiply(magX,magY)
         # dot = torch.sum(torch.stack([x[:,k]*y[:,k] for k in range(x.shape[1])],dim=1),dim=1)
         dot = (x * y).sum(dim=1)
