@@ -53,7 +53,7 @@ def train(self, train_data, train_labels, train_links=None,
           weight_decay=0.00001, batch_size=8, num_workers=-1, nimg_per_epoch=None,
           do_rescale=True, min_train_masks=5, netstr=None, tyx=None, timing=False, do_autocast=False,
           affinity_field=False, sym_kernels=False,
-          symmetry_weight=1.0, compile=False, graph_aug=False, graph_clean="blocks", graph_interp="vote",
+          symmetry_weight=0.0, compile=False, graph_aug=False, graph_clean="blocks", graph_interp="vote",
           cuda_graph=False, gpu_augment=False, **kwargs):
 
     """ train network with images train_data 
@@ -227,7 +227,7 @@ def train(self, train_data, train_labels, train_links=None,
 
 
 
-def _train_step(self, x, lbl, symmetry_weight=1):
+def _train_step(self, x, lbl, symmetry_weight=0):
     """One training step: forward (with the symmetry passes), loss, backward, then the update.
 
     With ``cuda_graph`` on (``train(..., cuda_graph=True)``, CUDA only), forward, loss, and backward run
@@ -663,7 +663,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                do_rescale=True, affinity_field=False,
                netstr=None, do_autocast=False, tyx=None, timing=False,
                sym_kernels=False,
-               symmetry_weight=1.0, compile=False,
+               symmetry_weight=0.0, compile=False,
                norm_params=None, channel_axis=None, graph_aug=False, graph_clean="blocks", graph_interp="vote",
                cuda_graph=False, gpu_augment=False):
     """ train function uses loss function core_loss in models.py """
