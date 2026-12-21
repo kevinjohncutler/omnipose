@@ -2,6 +2,7 @@ from __future__ import annotations
 from .imports import *
 
 import logging
+import os
 
 from .fields import divergence_torch, _pad_and_stack_neighbors, _make_seam_mask
 from .njit import candidate_cleanup_idx
@@ -16,8 +17,51 @@ omnipose_logger = logging.getLogger(__name__)
 def compute_affinity_gpu(clabels: torch.Tensor, steps: np.ndarray,
                           seam_ends: Sequence[int] = (),
                           seam_starts: Sequence[int] = (),
-                          links=None) -> torch.Tensor:
+                          links=None, return_boundary: bool = False):
     """GPU replacement for masks_to_affinity + get_neighbors.
+
+    On NVIDIA GPUs (2D/3D, int32/int64 labels, the standard 3^D step table) this runs one Triton kernel
+    (core/affinity_triton.py) that reads each pixel's neighbors directly, bit-identical to the torch code
+    below (_compute_affinity_gpu_torch), which every other case uses. OMNI_AFFINITY_FAST=0 forces torch.
+    With ``return_boundary=True`` it also returns ``affinity_to_boundary_gpu(affinity, clabels > 0)``,
+    computed in the same kernel.
+    """
+    from . import affinity_triton as AT
+    if os.environ.get("OMNI_AFFINITY_FAST", "1") != "0" and AT.affinity_supported(clabels, steps):
+        seam = AT.seam_spec(clabels.shape[0], seam_ends, seam_starts)
+        link_matrix, ok = None, seam[0] is not None
+        if ok and links:
+            # Same sync and the same link matrix as the torch code; the kernel's lookup needs labels in
+            # [0, 2^24) (exact through float32, valid matrix indices), else torch handles it.
+            lo, hi = (int(v) for v in torch.aminmax(clabels))
+            ok = lo >= 0 and hi < 2 ** 24
+            if ok:
+                link_matrix = _link_matrix(links, hi, clabels.device)
+        if ok:
+            return AT.compute_affinity(clabels, seam, link_matrix, want_boundary=return_boundary)
+    affinity = _compute_affinity_gpu_torch(clabels, steps, seam_ends, seam_starts, links)
+    if return_boundary:
+        return affinity, affinity_to_boundary_gpu(affinity, clabels > 0)
+    return affinity
+
+
+def _link_matrix(links, max_label, device):
+    """(max_label + 1, max_label + 1) bool matrix of linked label pairs, as _compute_affinity_gpu_torch builds it."""
+    link_matrix = torch.zeros(max_label + 1, max_label + 1, dtype=torch.bool, device=device)
+    links_arr = torch.tensor(list(links), dtype=torch.long, device=device)  # (L, 2)
+    valid = (links_arr[:, 0] <= max_label) & (links_arr[:, 1] <= max_label)
+    a_idx = links_arr[valid, 0]
+    b_idx = links_arr[valid, 1]
+    link_matrix[a_idx, b_idx] = True
+    link_matrix[b_idx, a_idx] = True
+    return link_matrix
+
+
+def _compute_affinity_gpu_torch(clabels: torch.Tensor, steps: np.ndarray,
+                                seam_ends: Sequence[int] = (),
+                                seam_starts: Sequence[int] = (),
+                                links=None) -> torch.Tensor:
+    """Torch implementation of compute_affinity_gpu (any device, any steps).
 
     Computes the ``(nsteps, *spatial)`` affinity mask entirely on-device using
     clamped torch.roll.  No CPU round-trips, no neigh_inds array.
@@ -108,6 +152,9 @@ def affinity_to_boundary_gpu(affinity: torch.Tensor,
     Returns:
         boundary: ``(*spatial)`` bool tensor on same device.
     """
+    from . import affinity_triton as AT
+    if os.environ.get("OMNI_AFFINITY_FAST", "1") != "0" and AT.boundary_supported(affinity, foreground):
+        return AT.affinity_to_boundary(affinity, foreground)   # one Triton kernel, bit-identical
     nsteps = affinity.shape[0]
     csum = affinity.sum(0)
     return (csum < (nsteps - 1)) & (csum > 0) & foreground

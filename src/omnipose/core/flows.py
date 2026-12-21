@@ -259,6 +259,28 @@ def masks_to_flows(masks, affinity_graph=None, dists=None, coords=None, links=No
 
 # @torch.no_grad() 
 
+def flows_from_concatenated_gpu(clabels_gpu, nsample, dL, dim, links=None, n_iter=None, verbose=False):
+    """The GPU part of masks_to_flows_batch: affinity, boundaries, distance (eikonal), and flows of the
+    batch's crops stacked along the first axis (concatenate_labels), all on the GPU. Fixed shapes and no
+    host syncs, so it can be captured in a CUDA graph (data.train._GraphedFlows). Returns (boundaries, T, mu)."""
+    # Bypasses masks_to_affinity (~50 ms) + get_neighbors (~32 ms) via clamped torch.roll.
+    steps_np, _, _, _, _ = utils.kernel_setup(dim)
+    # Seam rows between concatenated tiles: CPU get_neighbors applies
+    # Neumann BC here (is_edge=True); replicate by clamping at these rows.
+    seam_ends = [i * dL - 1 for i in range(1, nsample)]
+    seam_starts = [i * dL for i in range(1, nsample)]
+    affinity_gpu = compute_affinity_gpu(clabels_gpu, steps_np, seam_ends=seam_ends, seam_starts=seam_starts,
+                                        links=links)
+    boundaries_gpu = affinity_to_boundary_gpu(affinity_gpu, clabels_gpu > 0)
+    # 50 iterations: the cap Omnipose's sparse solver used (it stopped early at MSE < 1e-3; this one
+    # always runs the full count, see fields._iterate_grid).
+    n_iter_eff = 50 if n_iter is None else n_iter
+    T, mu = _extend_centers_torch_grid(clabels_gpu, affinity_gpu, n_iter=int(n_iter_eff), omni=True,
+                                       return_flows=True, verbose=verbose,
+                                       seam_ends=seam_ends, seam_starts=seam_starts)
+    return boundaries_gpu, T, mu
+
+
 def masks_to_flows_batch(batch, links=None, device=torch.device('cpu'),
                          omni=True, dim=2, normalize=False,
                          affinity_field=False, initialize=False, n_iter=None,
@@ -285,54 +307,24 @@ def masks_to_flows_batch(batch, links=None, device=torch.device('cpu'),
         raise ValueError(
             f"links length ({len(links)}) must match batch size ({nsample})"
         )
-    # Skip index computation for the GPU fast path — ccoords is not needed there.
+    # GPU fast path: labels concatenated on the device, no CPU affinity or coordinates.
     will_use_gpu = device.type != 'cpu' and omni and not affinity_field and use_grid
-    final_flat, clinks, indices, final_shape, dL = concatenate_labels(
-        batch, links=links, nsample=nsample, compute_indices=not will_use_gpu)
-    clabels = final_flat.reshape(final_shape)
-
-    slices = [tuple([slice(i*dL,(i+1)*dL)]+[slice(None,None)]*(dim-1)) for i in range(nsample)]
-
     if will_use_gpu:
         # ── GPU fast path: full-grid roll-based solve, no CPU affinity ──────
-        # Compute affinity and boundary entirely on GPU via clamped torch.roll.
-        # Bypasses masks_to_affinity (~50 ms) + get_neighbors (~32 ms).
-        steps_np, _, _, _, _ = utils.kernel_setup(dim)
-        clabels_gpu = torch.tensor(clabels.astype(np.int32), device=device)
-        # Seam rows between concatenated tiles: CPU get_neighbors applies
-        # Neumann BC here (is_edge=True); replicate by clamping at these rows.
-        seam_ends   = [i * dL - 1 for i in range(1, nsample)]
-        seam_starts = [i * dL     for i in range(1, nsample)]
-        affinity_gpu = compute_affinity_gpu(clabels_gpu, steps_np,
-                                            seam_ends=seam_ends,
-                                            seam_starts=seam_starts,
-                                            links=clinks)
-        boundaries_gpu = affinity_to_boundary_gpu(affinity_gpu, clabels_gpu > 0)
-
-        if n_iter is not None:
-            n_iter_eff = n_iter
-        else:
-            # Match omnipose default: _extend_centers_torch uses n_iter=200 as
-            # default parameter but _iterate stops early when MSE < 1e-3 (line 1276).
-            # When masks_to_flows_torch is called from masks_to_flows_batch with
-            # n_iter=None and dists=None, omnipose passes None to _extend_centers_torch
-            # which then falls through to n_iter=50 (line 1141-1142).
-            # The early convergence check means omnipose typically runs ~20-50
-            # iterations. Use 50 to match the cap.
-            n_iter_eff = 50
-        T, mu = _extend_centers_torch_grid(clabels_gpu, affinity_gpu,
-                                           n_iter=int(n_iter_eff),
-                                           omni=True,
-                                           return_flows=True,
-                                           verbose=verbose,
-                                           seam_ends=seam_ends,
-                                           seam_starts=seam_starts)
+        # labels relabeled on the device (same result as concatenate_labels + astype(int32) + upload)
+        clabels_gpu, clinks, _, dL = concatenate_labels_to_device(batch, links, device)
+        slices = [tuple([slice(i*dL,(i+1)*dL)]+[slice(None,None)]*(dim-1)) for i in range(nsample)]
+        boundaries_gpu, T, mu = flows_from_concatenated_gpu(clabels_gpu, nsample, dL, dim, links=clinks,
+                                                            n_iter=n_iter, verbose=verbose)
         return Result(labels=clabels_gpu, boundaries=boundaries_gpu,
                       T=T, mu=mu, slices=slices, links=clinks,
                       coords=None, affinity_graph=None)
 
     # ── CPU / links path (original) ──────────────────────────────────────────
-    # indices were computed above (compute_indices=True for CPU path)
+    final_flat, clinks, indices, final_shape, dL = concatenate_labels(
+        batch, links=links, nsample=nsample, compute_indices=True)
+    clabels = final_flat.reshape(final_shape)
+    slices = [tuple([slice(i*dL,(i+1)*dL)]+[slice(None,None)]*(dim-1)) for i in range(nsample)]
     ccoords = np.unravel_index(indices, final_shape)
     steps, inds, idx, fact, sign = utils.kernel_setup(dim)
     shape = batch[0].shape
@@ -410,6 +402,44 @@ def concatenate_labels(masks: np.ndarray, links: list, nsample: int,
 
     return Result(flat=final_flat, links=clinks, indices=indices,
                   shape=final_shape, dL=dL)
+
+
+def concatenate_labels_to_device(masks, links=None, device=torch.device('cpu')):
+    """``concatenate_labels`` followed by ``astype(np.int32)`` and the upload, with the relabeling done on
+    ``device``: the raw crops go up in their own dtype (pinned, non_blocking on CUDA), then each crop's
+    nonzero labels are shifted by the summed label maxima of the crops before it (background stays 0).
+    Labels and links are identical to the CPU route, including the int64 cast (float labels truncate
+    toward zero) and the int32 wrap. No host sync unless some crop has links (the shifts are then read
+    back once to shift the links on the CPU).
+
+    masks: (nsample, *tyx) array (any int, float or bool dtype) or tensor; links: per-crop link lists or None.
+    Returns (clabels (nsample*dL, *tyx[1:]) int32 on device, clinks set, nsample, dL)."""
+    if isinstance(masks, torch.Tensor):
+        m = masks.to(device, non_blocking=True)
+    else:
+        t = torch.from_numpy(np.ascontiguousarray(masks))
+        if device.type == 'cuda':      # pageable copies stage synchronously; pinned ones overlap
+            t = t.pin_memory()         # caching host allocator: the block is kept until the copy is done
+        m = t.to(device, non_blocking=True)
+    nsample = m.shape[0]
+    if links is None:
+        links = [None] * nsample
+    elif len(links) != nsample:
+        raise ValueError(f"links length ({len(links)}) must match nsample ({nsample})")
+    shape = tuple(m.shape[1:])
+    dL = shape[0]
+    flat = m.reshape(nsample, -1).to(torch.int64)          # the same cast concatenate_labels makes
+    crop_max = flat.amax(1)
+    shift = torch.cumsum(crop_max, 0) - crop_max           # exclusive running sum of the crop maxima
+    clabels = torch.where(flat != 0, flat + shift[:, None], 0).to(torch.int32)
+    clabels = clabels.reshape((nsample * dL,) + shape[1:])
+    clinks = set()
+    if any(l is not None and len(l) for l in links):
+        for s, lnks in zip(shift.tolist(), links):
+            if lnks is not None and len(lnks):
+                for l in lnks:
+                    clinks.add((l[0] + s, l[1] + s))
+    return clabels, clinks, nsample, dL
 
 
 # LABELS ARE NOW (masks,mask) for semantic seg with additional (bd,dist,weight,flows) for instance seg

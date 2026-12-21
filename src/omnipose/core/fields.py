@@ -2,6 +2,7 @@ from __future__ import annotations
 from .imports import *
 
 import functools
+import os
 import importlib.util
 from typing import List
 import torch.nn.functional as F
@@ -288,6 +289,12 @@ def _eikonal_step(T: torch.Tensor,
     return T_new
 
 
+# Early stop of _iterate_grid's torch path (as in Omnipose before the Triton kernels): check every
+# _GRID_CHECK_EVERY iterations, stop when the mean squared change since the last check is below _GRID_EPS.
+_GRID_EPS = 1e-3
+_GRID_CHECK_EVERY = 10
+
+
 def _iterate_grid(T: torch.Tensor,
                   affinity: torch.Tensor,
                   steps_list: List[Sequence[int]],
@@ -301,14 +308,13 @@ def _iterate_grid(T: torch.Tensor,
                   seam_ends: Sequence[int] = (),
                   seam_starts: Sequence[int] = (),
                   verbose: bool = False) -> torch.Tensor:
-    """Full-grid Eikonal iteration — zero .item() calls.
+    """Full-grid Eikonal iteration.
 
     The Eikonal update is a monotone contraction: T increases toward the
-    distance field and stabilises at the fixed point.  Running past convergence
-    leaves T unchanged, so we simply iterate n_iter times and return T.
-
-    No convergence check, no snap_T, no T0 clone.  Error is kept as a GPU
-    tensor (never read in the loop) and printed once after the loop if verbose.
+    distance field and stabilises at the fixed point.  The Triton path runs
+    exactly n_iter iterations with no host syncs (CUDA-graph capturable); the
+    torch path stops early once converged (see _GRID_EPS). The last-step error
+    is printed once after the loop if verbose.
 
     Args:
         T:          (*spatial) float tensor, 1.0 inside masks, 0.0 outside.
@@ -318,7 +324,7 @@ def _iterate_grid(T: torch.Tensor,
         d:          scalar tensor, spatial dimensionality.
         inds:       connectivity index lists from kernel_setup.
         fact:       distance factors from kernel_setup.
-        n_iter:     number of iterations to run.
+        n_iter:     number of iterations to run (at most, on the torch path).
         omni:       True → Eikonal, False → not implemented here.
         alpha:      unused (kept for API compat); damping removed since the
                     Eikonal update is inherently monotone.
@@ -326,48 +332,74 @@ def _iterate_grid(T: torch.Tensor,
     if not omni:
         raise NotImplementedError("_iterate_grid only supports omni=True")
 
-    fg_float = affinity.any(0).float()   # (*spatial) float
-
-    # Seam mask: precomputed once, resolved at compile time inside _eikonal_step.
-    seam_mask = None
-    if seam_ends or seam_starts:
-        seam_mask = _make_seam_mask(len(steps_list), T.shape, steps_list,
-                                    seam_ends, seam_starts, T.device)
+    # On NVIDIA GPUs the whole solve runs as Triton kernels (core/eikonal_triton.py), see the loop below.
+    from . import eikonal_triton
+    use_triton = (os.environ.get("OMNI_EIKONAL_TRITON", "1") != "0"
+                  and eikonal_triton.supported(T, affinity, seam_ends, seam_starts))
 
     # ── t = 0: one Eikonal step then smooth with neighbour mean ─────────────
     # Done outside the main loop so the loop body has no Python conditionals
     # and torch.compile can fuse the entire iteration into a single kernel.
-    Tneigh = _pad_and_stack_neighbors(T, steps_list)
-    if seam_mask is not None:
-        Tneigh = torch.where(seam_mask, T.unsqueeze(0), Tneigh)
-    Tneigh.mul_(affinity)
-    T_new = eikonal_update_torch(Tneigh, None, d, inds, fact)
+    # Triton: two kernels (the eikonal update, which also packs the affinity bits, then the neighbor mean)
+    # in place of 3^D-fold stacks: 2.3 ms -> 0.04 ms of GPU time on a 64^3 x 4 batch (RTX 4090), 0.16 ->
+    # 0.007 ms on 224^2 x 8. Same values to float32 rounding (about 1e-6 relative).
+    fg_float = seam_mask = bits = None
+    if use_triton and eikonal_triton.reads_affinity(affinity):
+        T, bits = eikonal_triton.first_step(T, affinity, seam_ends, seam_starts)
+    else:
+        fg_float = affinity.any(0).float()   # (*spatial) float
 
-    Tneigh2 = _pad_and_stack_neighbors(T_new, steps_list)
-    if seam_mask is not None:
-        Tneigh2 = torch.where(seam_mask, T_new.unsqueeze(0), Tneigh2)
-    Tneigh2.mul_(affinity)
-    T = Tneigh2.mean(dim=0).mul_(fg_float)
+        # Seam mask: precomputed once, resolved at compile time inside _eikonal_step.
+        if seam_ends or seam_starts:
+            seam_mask = _make_seam_mask(len(steps_list), T.shape, steps_list,
+                                        seam_ends, seam_starts, T.device)
 
-    # ── t = 1 … n_iter-1: fixed-point loop with early convergence check ─────
-    # Match omnipose's sparse _iterate: stop when MSE < eps (1e-3).
-    # Check every CHECK_EVERY iterations to amortise the GPU sync cost.
-    eps = 1e-3
-    CHECK_EVERY = 10
-    T0 = T.clone()
-    for t in range(1, n_iter):
-        T_new = _eikonal_step(T, affinity, seam_mask, fg_float, d, inds, fact, steps_list)
-        T = T_new
+        Tneigh = _pad_and_stack_neighbors(T, steps_list)
+        if seam_mask is not None:
+            Tneigh = torch.where(seam_mask, T.unsqueeze(0), Tneigh)
+        Tneigh.mul_(affinity)
+        T_new = eikonal_update_torch(Tneigh, None, d, inds, fact)
 
-        if (t % CHECK_EVERY) == (CHECK_EVERY - 1):
-            err = (T - T0).square().mean()
-            if err.item() < eps:
-                break
-            T0.copy_(T)
+        Tneigh2 = _pad_and_stack_neighbors(T_new, steps_list)
+        if seam_mask is not None:
+            Tneigh2 = torch.where(seam_mask, T_new.unsqueeze(0), Tneigh2)
+        Tneigh2.mul_(affinity)
+        T = Tneigh2.mean(dim=0).mul_(fg_float)
+
+    # ── t = 1 … n_iter-1: fixed-point loop ──────────────────────────────────
+    # Triton path (NVIDIA GPUs): each iteration is one kernel (core/eikonal_triton.py) that reads the
+    # neighbors directly instead of materializing all 3^D shifted copies, 50x faster per iteration in 3D,
+    # same arithmetic to float32 rounding (about 1e-6 relative). It always runs n_iter iterations: the
+    # early stop below reads the error on the host, and a data-dependent iteration count cannot be
+    # captured in a CUDA graph. In a graph the whole solve costs about 0.1 ms of GPU time. On real crops
+    # the fixed 50 iterations move the distance field by up to about 7e-3 (2D) and 1.4e-2 (3D) relative
+    # to the early stop, toward the converged field.
+    # Torch path (MPS, CPU, Pascal, ROCm, OMNI_EIKONAL_TRITON=0): Omnipose's early stop, every
+    # _GRID_CHECK_EVERY iterations, when the mean squared change since the last check is below _GRID_EPS,
+    # so these devices cost what they did before. Skipped while a CUDA graph is being captured.
+    T_prev = T
+    t = 0
+    if use_triton:
+        if bits is None:
+            bits = eikonal_triton.pack_affinity(affinity)
+        for t in range(1, n_iter):
+            T_prev = T
+            T = eikonal_triton.step(T, bits, seam_ends, seam_starts)
+    else:
+        early_stop = not (T.is_cuda and torch.cuda.is_current_stream_capturing())
+        T0 = T.clone() if early_stop else None
+        for t in range(1, n_iter):
+            T_prev = T
+            T = _eikonal_step(T, affinity, seam_mask, fg_float, d, inds, fact, steps_list)
+            if early_stop and t % _GRID_CHECK_EVERY == _GRID_CHECK_EVERY - 1:
+                err = (T - T0).square().mean()
+                if err.item() < _GRID_EPS:
+                    break
+                T0.copy_(T)
 
     if verbose:
-        final_err = (T - T0).square().mean().item() if t >= CHECK_EVERY else 0.0
-        print(f'_iterate_grid: {t + 1} iters, final MSE={final_err:.2e}')
+        final_err = (T - T_prev).square().mean().item() if t > 0 else 0.0
+        print(f'_iterate_grid: {t + 1} iters, last-step MSE={final_err:.2e}')
     return T
 
 
@@ -392,6 +424,18 @@ def _gradient_grid(T: torch.Tensor,
     Returns:
         mu: (ndim, *spatial) flow field tensor.
     """
+    # On NVIDIA GPUs: two Triton kernels (finite differences, then the coherence weighting) that read the
+    # neighbors directly instead of stacking 3^D shifted copies of T and of mu: 6.0 ms -> 0.07 ms of GPU time
+    # on a 64^3 x 4 batch (RTX 4090), 0.41 -> 0.013 ms on 224^2 x 8. Same values to float32 rounding. They
+    # compute in full float32, whereas the matmul below runs in TF32 under set_float32_matmul_precision('high')
+    # (networks/precision.py sets it), which moved some 2D flows by up to 1e-4. They assume the
+    # kernel_setup(ndim) steps, which flows.py passes.
+    from . import eikonal_triton
+    if (os.environ.get("OMNI_EIKONAL_TRITON", "1") != "0"
+            and eikonal_triton.supported(T, affinity, seam_ends, seam_starts)
+            and eikonal_triton.reads_affinity(affinity)):
+        return eikonal_triton.gradient(T, affinity, seam_ends, seam_starts)
+
     spatial = T.shape
     ndim = len(spatial)
     if steps_list is None:
