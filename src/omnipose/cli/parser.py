@@ -164,7 +164,8 @@ def get_arg_parser():
                                default=None, type=str, help="list of yx, zyx, or tyx dimensions for training")
     training_args.add_argument("--links", action="store_true",
                                help="Search and use link files for multi-label objects.")
-    training_args.add_argument("--amp", action="store_true", help="Use Automatic Mixed Precision.")
+    training_args.add_argument("--amp", action=argparse.BooleanOptionalAction, default=None,
+                               help="Mixed-precision training (float16 autocast). Default: on for 3D on NVIDIA GPUs, off otherwise; --no-amp forces fp32.")
     training_args.add_argument("--cuda_graph", action="store_true",
                                help="Run each training step's forward, loss, and backward as a CUDA graph (NVIDIA "
                                     "GPUs), captured once per input shape. Helps most on short steps (2D, --amp).")
