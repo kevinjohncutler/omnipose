@@ -139,7 +139,7 @@ def train(self, train_data, train_labels, train_links=None,
             per input shape after a few ordinary steps, and likewise the flow labels computed from each
             batch's masks. Removes the CPU cost of launching hundreds of small
             kernels, so it helps most where the step is short (2D, mixed precision: 1.54x on an RTX 4090)
-            and little where the GPU is the bottleneck (3D). Ignored with compile or multi-GPU DataParallel.
+            and little where the GPU is the bottleneck (3D). Works with compile (the compiled network is captured too); ignored with multi-GPU DataParallel.
 
         gpu_augment: bool (default, False)
             augment each batch on the GPU in the main process, batched (transforms.augment_gpu), right before
@@ -255,10 +255,12 @@ def _use_autocast(self, requested):
     return use
 
 
-def _eager_step(self, x, lbl, symmetry_weight):
+def _eager_step(self, x, lbl, symmetry_weight, graph_warmup=False):
+    # graph_warmup: run as a captured step will (autocast's weight-cast cache off), so a compiled network traced
+    # here is not traced again during capture, which would fail ("cannot JIT compile during CUDA graph capture")
     self.optimizer.zero_grad()
     self.net.train()
-    loss, raw_loss, raw_losses = _forward_loss_backward(self, x, lbl, symmetry_weight)
+    loss, raw_loss, raw_losses = _forward_loss_backward(self, x, lbl, symmetry_weight, capture=graph_warmup)
     _finish_step(self, loss)
     self._last_raw_losses = raw_losses
     return raw_loss.detach()
@@ -472,7 +474,7 @@ class _GraphedStep:
                 side = self._side()
                 side.wait_stream(torch.cuda.current_stream())
                 with torch.cuda.stream(side):
-                    out = _eager_step(m, x, lbl, symmetry_weight)
+                    out = _eager_step(m, x, lbl, symmetry_weight, graph_warmup=True)
                 torch.cuda.current_stream().wait_stream(side)
                 return out
             g = self.graphs[key] = self._capture(x, lbl, symmetry_weight)
@@ -852,8 +854,10 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     self._graphed_flows = None
     if self.cuda_graph:
         why_not = ('not on an NVIDIA GPU' if self.device.type != 'cuda' else
-                   'compile is on' if compile else
-                   'DataParallel is engaged' if isinstance(self.net, nn.DataParallel) else None)
+                   'DataParallel is engaged' if isinstance(self.net, nn.DataParallel) else
+                   # anomaly detection (the CLI's --deterministic) synchronizes inside every backward,
+                   # which a graph capture cannot do
+                   'autograd anomaly detection is on' if torch.is_anomaly_enabled() else None)
         if why_not:
             models_logger.warning(f'>>>> cuda_graph ignored: {why_not}')
             self.cuda_graph = False
