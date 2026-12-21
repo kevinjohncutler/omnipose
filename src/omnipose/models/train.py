@@ -599,6 +599,44 @@ def _log_loss(self, epoch, batch, train_loss, epoch_loss=None):
         self.loss_history['raw_losses'].append(None)
 
 
+class _TrainLog:
+    """One small, human-readable log per training run, next to the saved model files.
+
+    Contents: a header line with every training argument, the model settings, and the git commit;
+    the trainer's log messages (warnings, saves, setup) as they happen; and one compact line per
+    logged epoch with the learning rate, the mean loss, and the mean of every loss term. Epoch lines
+    are written every epoch for the first ``dense`` epochs, then every ``every``-th epoch and the
+    last, so a 4000-epoch run stays well under 100 KB. The terminal's per-epoch progress line is
+    not copied (the epoch lines replace it).
+    """
+
+    def __init__(self, path, header, loggers, dense=100, every=10):
+        import json
+        import logging
+        self.path, self.dense, self.every = path, dense, every
+        self.f = open(path, 'a', buffering=1)
+        self.f.write(f'# omnipose training log, started {datetime.datetime.now().isoformat(timespec="seconds")}\n')
+        self.f.write('# settings ' + json.dumps(header, default=str, separators=(',', ':')) + '\n')
+        self.handler = logging.StreamHandler(self.f)
+        self.handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s', '%H:%M:%S'))
+        self.handler.addFilter(lambda rec: not str(rec.getMessage()).startswith(
+            ('Train epoch', '>>>> Loss history saved')))     # replaced by the epoch lines / redundant
+        self.loggers = loggers
+        for lg in loggers:
+            lg.addHandler(self.handler)
+
+    def epoch(self, epoch, n_epochs, lr, loss, terms, seconds):
+        if epoch < self.dense or epoch % self.every == 0 or epoch == n_epochs - 1:
+            parts = ' '.join(f'{k}={v:.4g}' for k, v in terms.items())
+            self.f.write(f'epoch {epoch} lr={lr:.4g} loss={loss:.5g} {parts} sec={seconds:.1f}\n')
+
+    def close(self, status):
+        for lg in self.loggers:
+            lg.removeHandler(self.handler)
+        self.f.write(f'# {status} {datetime.datetime.now().isoformat(timespec="seconds")}\n')
+        self.f.close()
+
+
 def _save_loss_history(self, path):
     """Save loss history to JSON file."""
     import json
@@ -815,10 +853,24 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     toc = t0
     lsum, nsum = 0, 0
 
+    _train_log = None
     if save_path is not None:
         _, file_label = os.path.split(save_path)
         file_path = os.path.join(save_path, 'models/')
         check_dir(file_path)
+        if netstr is None:
+            netstr = '{}_{}_{}'.format(self.net_type, file_label, d.strftime("%Y_%m_%d_%H_%M_%S.%f"))
+        try:
+            _header = dict(arguments=_train_net_locals, netstr=netstr,
+                           model=dict(nclasses=getattr(self, 'nclasses', None), nchan=getattr(self, 'nchan', None),
+                                      dim=getattr(self, 'dim', None), net_type=getattr(self, 'net_type', None),
+                                      symmetry_weight=getattr(self, 'symmetry_weight', None),
+                                      device=str(self.device), n_train=nimg),
+                           provenance=run_metadata.capture_provenance(__file__))
+            _train_log = _TrainLog(os.path.join(file_path, f'{netstr}_train.log'), _header,
+                                   [core_logger, models_logger])
+        except Exception as _exc:  # noqa: BLE001 - a log must never stop training
+            core_logger.warning(f'Could not open the training log: {_exc}')
     else:
         core_logger.warning('WARNING: no save_path given, model not saving')
 
@@ -942,6 +994,8 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
 
             datatime = []
             steptime = []
+            term_sums = {}    # per-epoch sums of each raw loss term, kept on the device (no per-step sync)
+            t_epoch = time.time()
 
             # reproducible batches - match omnipose manual path (core.py line 1312)
             np.random.seed(epoch)
@@ -978,9 +1032,8 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
 
                 lsum += train_loss
                 nsum += 1
-
-                # Log batch loss
-                self._log_loss(epoch, nsum, train_loss)
+                for _k, _v in (getattr(self, '_last_raw_losses', None) or {}).items():
+                    term_sums[_k] = term_sums.get(_k, 0.0) + _v
 
             # print('inds',sorted(inds), np.unique(np.diff(np.array(sorted(inds)))))
             tic = time.time()
@@ -1012,8 +1065,15 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
             epoch0 = epoch
             toc = time.time() # end of batch
 
-            # Compute and log epoch-level loss
-            epoch_avg_loss = lsum / nsum if nsum > 0 else 0
+            # Compute and log epoch-level loss: one history entry and one log line per epoch, with the
+            # mean of every loss term (the history used to keep every batch, which grew without bound)
+            epoch_avg_loss = float(lsum / nsum) if nsum > 0 else 0.0
+            term_means = {k: float(v) / max(nsum, 1) for k, v in term_sums.items()}
+            self._last_raw_losses = term_means
+            self._log_loss(epoch, nsum, epoch_avg_loss, epoch_avg_loss)
+            if _train_log is not None:
+                _train_log.epoch(epoch, self.n_epochs, float(self.learning_rate[epoch]), epoch_avg_loss,
+                                 term_means, time.time() - t_epoch)
 
             lsum, nsum = 0, 0
 
@@ -1066,9 +1126,18 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
             else:
                 file_name = save_path
 
+            # Optional per-epoch hook (validation during training, external
+            # checkpointing). Set model._epoch_callback = fn(model, epoch).
+            _epoch_cb = getattr(self, '_epoch_callback', None)
+            if _epoch_cb is not None:
+                _epoch_cb(self, epoch)
+
     finally:
         # Runs on both normal exit and exception — ensures workers and shm are always released.
         self.net.mkldnn = False
+
+        if _train_log is not None:
+            _train_log.close('failed' if sys.exc_info()[0] is not None else 'completed')
 
         if self._loss_history_path is not None:
             self._save_loss_history(self._loss_history_path)
