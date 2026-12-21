@@ -241,11 +241,13 @@ def _iterate(T: torch.Tensor,
                 Tneigh *= isneigh
                 T = Tneigh.mean(dim=0)
 
-            err = (T - T0).square().mean()
-            T0.copy_(T)
-
-            if (t % CHECK_EVERY) == (CHECK_EVERY - 1) and err.item() < eps:
-                break
+            # Compare against the state CHECK_EVERY iterations ago, as _iterate_grid does.
+            # Comparing consecutive iterations stopped the 3D solve before convergence.
+            if (t % CHECK_EVERY) == (CHECK_EVERY - 1):
+                err = (T - T0).square().mean()
+                if err.item() < eps:
+                    break
+                T0.copy_(T)
 
     else:
         for t in range(n_iter):
@@ -420,7 +422,9 @@ def _gradient_grid(T: torch.Tensor,
 
         diff = vals[-(r + 1)] - vals[r]              # (mid, *spatial)
         flat_diff = diff.flatten(1)                  # (mid, prod_spatial)
-        result = torch.matmul(uvecs, flat_diff) / (2.0 * f) ** 2
+        # Summing u (u . grad T) over the mid opposite pairs of one neighbor type gives
+        # (mid / ndim) grad T (see eikonal_update_torch); the ratio is exactly 1 in 2D.
+        result = torch.matmul(uvecs, flat_diff) / (2.0 * f) ** 2 / (mid / ndim)
         finite_differences[ax] = result.view(ndim, *spatial)
 
     mu = finite_differences.mean(dim=0)              # (ndim, *spatial)
@@ -465,7 +469,8 @@ def _gradient(T, d, steps, fact,
 
         diff = (vals[-(r + 1)] - vals[r])
 
-        finite_differences[ax] = torch.matmul(uvecs, diff) / (2 * f) ** 2
+        # (mid / ndim) normalizes the pair sum; see _gradient_grid. Exactly 1 in 2D.
+        finite_differences[ax] = torch.matmul(uvecs, diff) / (2 * f) ** 2 / (mid / steps.shape[1])
 
     mu = torch.mean(finite_differences, dim=0)
 
@@ -486,7 +491,7 @@ def eikonal_update_torch(Tneigh: torch.Tensor,
     geometric = 1
     phi_total = torch.ones_like(Tneigh[0, :]) if geometric else torch.zeros_like(Tneigh[0, :])
 
-    n = len(factors) - 1
+    n = len(factors) - 1  # number of neighbor types = number of spatial dimensions
 
     for inds, f, fsq in zip(index_list[1:], factors[1:], factors[1:] ** 2):
         npair = len(inds) // 2
@@ -494,7 +499,11 @@ def eikonal_update_torch(Tneigh: torch.Tensor,
         right = torch.flip(inds, dims=[0])[:npair]
         mins = torch.minimum(Tneigh[left], Tneigh[right])
 
-        update = update_torch(mins, f, fsq)
+        # For unit directions u over the npair opposite pairs of one neighbor type,
+        # sum(u u^T) = (npair / n) I, so the squared directional differences of a field
+        # with |grad T| = 1 sum to npair / n, not 1. The ratio is exactly 1 for both
+        # types in 2D (2 pairs, 2 dimensions) but 2 and 4/3 for edges and corners in 3D.
+        update = update_torch(mins, f, fsq * (npair / n))
 
         if geometric:
             phi_total *= update
