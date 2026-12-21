@@ -125,3 +125,25 @@ def test_cycling_random_batch_sampler():
     b1 = next(it2)
     b2 = next(it2)
     assert len(b1) + len(b2) == 3  # first epoch covers all 3 items
+
+
+def test_cycling_sampler_full_batches():
+    """full_batches (cuda_graph training): every batch has batch_size indices, the epoch still covers every
+    image, the fill avoids repeats within a batch, and the regular index sequence is unchanged."""
+    plain = train_mod.CyclingRandomBatchSampler(list(range(5)), batch_size=2, n_epochs=3)
+    full = train_mod.CyclingRandomBatchSampler(list(range(5)), batch_size=2, n_epochs=3, full_batches=True)
+    assert len(full) == len(plain) == 3
+    pb, fb = list(plain), list(full)
+    assert len(pb) == len(fb) == 9
+    for e in range(3):
+        ep_p, ep_f = pb[3 * e:3 * e + 3], fb[3 * e:3 * e + 3]
+        assert all(len(b) == 2 and len(set(b)) == 2 for b in ep_f)
+        assert sorted(sum(ep_p, [])) == list(range(5))
+        assert set(sum(ep_f, [])) == set(range(5))
+        assert ep_f[:2] == ep_p[:2] and ep_f[2][:1] == ep_p[2]
+    assert fb == list(full)            # reproducible
+
+    # a dataset smaller than a batch: the fill repeats images only once all are used
+    tiny = train_mod.CyclingRandomBatchSampler(list(range(3)), batch_size=8, n_epochs=1, full_batches=True)
+    (b,) = list(tiny)
+    assert len(b) == 8 and set(b[:3]) == {0, 1, 2}

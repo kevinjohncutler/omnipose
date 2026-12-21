@@ -242,6 +242,7 @@ def _run_training(args) -> None:
         tyx=args.tyx,
         timing=args.timing,
         do_autocast=args.amp,
+        cuda_graph=getattr(args, "cuda_graph", False),
         affinity_field=args.affinity_field,
         sym_kernels=args.sym_kernels,
         symmetry_weight=args.symmetry_weight,

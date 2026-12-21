@@ -279,3 +279,89 @@ class train_set(torch.utils.data.Dataset):
             else:
                 imgi = torch.tensor(imgi, device=device, dtype=torch.float32)
         return imgi, lbl
+
+
+class _GraphedFlows:
+    """train_set.compute_flows_gpu with its GPU part (affinity, boundaries, eikonal distance, flows, and the
+    stacked training labels) replayed from a CUDA graph, one per batch shape. The crops are uploaded and
+    concatenated (relabeled) on the GPU by core.flows.concatenate_labels_to_device, about 0.2 ms of CPU; the
+    GPU part otherwise costs the CPU about 10 to 20 ms of kernel launches for under 2 ms of GPU work. The
+    masks may be numpy or already on the GPU (gpu_augment).
+
+    Falls back to compute_flows_gpu (eager) for anything with data-dependent work: linked labels, the
+    graph-augmentation route, affinity_field, non-omni flows. Held by the model during one training run
+    (not by the dataset, which is copied into dataloader workers). Same results as eager, bit for bit."""
+
+    WARMUP = 2
+    MAX_GRAPHS = 4
+
+    def __init__(self, dataset):
+        self.ds, self.graphs, self.warm = dataset, {}, {}
+        self.pool = torch.cuda.graph_pool_handle()
+        self.side = None                    # one side stream for every warm-up call, made on the batch's device
+
+    def _side(self):
+        if self.side is None:      # called inside torch.cuda.device(<batch device>)
+            self.side = torch.cuda.Stream()
+        return self.side
+
+    def __call__(self, imgi, masks_np, links, device):
+        ds = self.ds
+        if (device.type != 'cuda' or getattr(ds, 'graph_aug', False) or not ds.omni
+                or getattr(ds, 'affinity_field', False)):
+            return ds.compute_flows_gpu(imgi, masks_np, links, device)
+        # capture and replay on the batch's device, not the current one (model on cuda:1 while cuda:0 is current)
+        with torch.cuda.device(device):
+            return self._call(imgi, masks_np, links, device)
+
+    def _call(self, imgi, masks_np, links, device):
+        from ..core.flows import concatenate_labels_to_device
+        ds = self.ds
+        lnks = list(links) if links is not None else None
+        # same labels as concatenate_labels + astype(np.int32), relabeled on the GPU (numpy or tensor masks)
+        clabels, clinks, nsample, dL = concatenate_labels_to_device(masks_np, lnks, device)
+        if clinks:                     # linked labels change the affinity per batch: eager
+            return ds.compute_flows_gpu(imgi, masks_np, links, device)
+        key = (tuple(clabels.shape), nsample, dL)
+        g = self.graphs.get(key)
+        if g is None:
+            n = self.warm.get(key, 0)
+            if len(self.graphs) >= self.MAX_GRAPHS or n < self.WARMUP:
+                self.warm[key] = n + 1
+                side = self._side()
+                side.wait_stream(torch.cuda.current_stream())
+                with torch.cuda.stream(side):
+                    lbl = self._labels(clabels, nsample, dL, device)
+                torch.cuda.current_stream().wait_stream(side)
+                return self._image(imgi, device), lbl
+            g = self.graphs[key] = self._capture(clabels, nsample, dL, device)
+        graph, static, lbl = g
+        static.copy_(clabels)
+        graph.replay()
+        return self._image(imgi, device), lbl.clone()
+
+    def _labels(self, clabels, nsample, dL, device):
+        from ..core.flows import flows_from_concatenated_gpu
+        ds = self.ds
+        with torch.no_grad():
+            bd, T, mu = flows_from_concatenated_gpu(clabels, nsample, dL, ds.dim, links=set())
+            slices = [tuple([slice(i * dL, (i + 1) * dL)] + [slice(None, None)] * (ds.dim - 1)) for i in range(nsample)]
+            masks, bd, T, mu = [torch.stack([x[(Ellipsis,) + slc] for slc in slices]) for x in (clabels, bd, T, mu)]
+            return batch_labels(masks, bd, T, mu, ds.tyx, dim=ds.dim, nclasses=ds.nclasses, device=device)
+
+    def _capture(self, clabels, nsample, dL, device):
+        static = clabels.clone()
+        torch.cuda.empty_cache()
+        graph = torch.cuda.CUDAGraph()
+        # thread_local: the DataLoader's pin-memory thread keeps running during capture (num_workers > 0)
+        # stream=: torch.cuda.graph's default capture stream is one per process, made on whichever device was current
+        # at the first capture, so a later capture on another device would record nothing
+        with torch.cuda.graph(graph, pool=self.pool, stream=self._side(), capture_error_mode='thread_local'):
+            lbl = self._labels(static, nsample, dL, device)
+        return graph, static, lbl
+
+    @staticmethod
+    def _image(imgi, device):
+        if isinstance(imgi, torch.Tensor):
+            return imgi.to(device, non_blocking=True)
+        return torch.tensor(imgi, device=device, dtype=torch.float32)

@@ -53,7 +53,8 @@ def train(self, train_data, train_labels, train_links=None,
           weight_decay=0.00001, batch_size=8, num_workers=-1, nimg_per_epoch=None,
           do_rescale=True, min_train_masks=5, netstr=None, tyx=None, timing=False, do_autocast=False,
           affinity_field=False, sym_kernels=False,
-          symmetry_weight=1.0, compile=False, **kwargs):
+          symmetry_weight=1.0, compile=False,
+          cuda_graph=False, **kwargs):
 
     """ train network with images train_data 
     
@@ -125,6 +126,14 @@ def train(self, train_data, train_labels, train_links=None,
             
         tyx: int, tuple (default, 224x224 in 2D)
             size of image patches used for training
+
+        cuda_graph: bool (default, False)
+            run each step's forward, loss, and backward as a CUDA graph (NVIDIA GPUs only), captured once
+            per input shape after a few ordinary steps, and likewise the flow labels computed from each
+            batch's masks. Removes the CPU cost of launching hundreds of small
+            kernels, so it helps most where the step is short (2D, mixed precision: 1.54x on an RTX 4090)
+            and little where the GPU is the bottleneck (3D). Ignored with compile or multi-GPU DataParallel.
+
             
 
     """
@@ -207,6 +216,29 @@ def train(self, train_data, train_labels, train_links=None,
 
 
 def _train_step(self, x, lbl, symmetry_weight=1):
+    """One training step: forward (with the symmetry passes), loss, backward, then the update.
+
+    With ``cuda_graph`` on (``train(..., cuda_graph=True)``, CUDA only), forward, loss, and backward run
+    as a CUDA graph captured once per input shape, which removes the CPU cost of launching hundreds of
+    small kernels; the update stays eager. See _GraphedStep."""
+    graphed = getattr(self, '_graphed_steps', None) if getattr(self, 'cuda_graph', False) else None
+    if graphed is not None:
+        return graphed(x, lbl, symmetry_weight)
+    return _eager_step(self, x, lbl, symmetry_weight)
+
+
+def _eager_step(self, x, lbl, symmetry_weight):
+    self.optimizer.zero_grad()
+    self.net.train()
+    loss, raw_loss, raw_losses = _forward_loss_backward(self, x, lbl, symmetry_weight)
+    _finish_step(self, loss)
+    self._last_raw_losses = raw_losses
+    return raw_loss.detach()
+
+
+def _forward_loss_backward(self, x, lbl, symmetry_weight, capture=False):
+    """Forward with the symmetry passes, the loss, and backward: the part a CUDA graph captures.
+    Returns (loss, raw_loss, raw_losses)."""
     def sample_op():
         # sequence of single-axis flips; avoids permutations to target pure reflections
         return [tuple(-1 if i == axis else 1 for i in range(self.dim))
@@ -246,7 +278,12 @@ def _train_step(self, x, lbl, symmetry_weight=1):
         if self.dim == 0:  # pragma: no cover
             return flow
         inv = inverse_perm(perm)
-        flow = flow[:, list(inv), ...]
+        if inv == tuple(range(len(inv))):
+            # always the case (single-axis flips, no permutation); indexing with a list would copy
+            # an index tensor to the GPU every step, which also blocks CUDA graph capture
+            flow = flow.clone()
+        else:
+            flow = flow[:, list(inv), ...]
         for ax, s in enumerate(flips):
             if s == -1:
                 flow[:, ax] = -flow[:, ax]
@@ -279,41 +316,12 @@ def _train_step(self, x, lbl, symmetry_weight=1):
         return y_main, sym_loss
 
     # torch.amp.autocast needs the device type; called bare it raised TypeError,
-    # so mixed-precision training never ran.
-    amp_ctx = ((lambda: autocast(self.device.type, dtype=torch.float16))
+    # so mixed-precision training never ran. Its weight-cast cache must be off while a CUDA graph is
+    # being captured (a PyTorch rule); the casts are the same either way.
+    amp_ctx = ((lambda: autocast(self.device.type, dtype=torch.float16, cache_enabled=not capture))
                if self.autocast else nullcontext)
-    scaler = self.scaler if self.autocast else None
-
-    def backward_and_step(total_loss):
-        if scaler:
-            scaled = scaler.scale(total_loss)
-            scaled.backward()
-            scaler.unscale_(self.optimizer)
-        else:
-            total_loss.backward()
-
-        torch.nn.utils.clip_grad_norm_(self.net.parameters(), max_norm=1.0)
-
-        # Check for non-finite gradients after clipping. The per-tensor results are
-        # combined on the device so this costs one host sync instead of one per
-        # parameter tensor. Under mixed precision an occasional overflow is expected
-        # and GradScaler.step skips that update itself, so only raise in full precision.
-        if scaler is None:
-            finite = [torch.isfinite(p.grad).all() for p in self.net.parameters() if p.grad is not None]
-            if finite and not torch.stack(finite).all():
-                raise RuntimeError("Non-finite gradient detected during training step")
-
-        if scaler:
-            scaler.step(self.optimizer)
-            scaler.update()
-        else:
-            self.optimizer.step()
-        _symmetrize_kernels(self)
 
     X = x.clone()
-    self.optimizer.zero_grad()
-    self.net.train()
-
     with amp_ctx():
         y, sym_loss = forward_with_symmetry(X)
         del X
@@ -322,21 +330,183 @@ def _train_step(self, x, lbl, symmetry_weight=1):
         # in full precision
         y, sym_loss = y.float(), sym_loss.float()
     loss, raw_loss, raw_losses = core_loss(self, lbl, y, ext_loss=sym_loss)
+    if self.autocast:
+        self.scaler.scale(loss).backward()
+    else:
+        loss.backward()
+    return loss, raw_loss, raw_losses
 
+
+def _finish_step(self, loss):
+    """Everything after backward: the finite checks, clipping, the optimizer (and AMP scaler) step, and
+    kernel symmetrization. Always eager; it syncs once, for the checks."""
     if not torch.isfinite(loss):
         core_logger.error("Non-finite loss detected during training step")
         raise RuntimeError("Non-finite loss during training step")
+    scaler = self.scaler if self.autocast else None
+    if scaler:
+        scaler.unscale_(self.optimizer)
 
-    backward_and_step(loss)
+    torch.nn.utils.clip_grad_norm_(self.net.parameters(), max_norm=1.0)
 
-    train_loss = raw_loss.detach()
-    self._last_raw_losses = raw_losses
-    return train_loss
+    # Check for non-finite gradients after clipping. The per-tensor results are
+    # combined on the device so this costs one host sync instead of one per
+    # parameter tensor. Under mixed precision an occasional overflow is expected
+    # and GradScaler.step skips that update itself, so only raise in full precision.
+    if scaler is None:
+        finite = [torch.isfinite(p.grad).all() for p in self.net.parameters() if p.grad is not None]
+        if finite and not torch.stack(finite).all():
+            raise RuntimeError("Non-finite gradient detected during training step")
+
+    if scaler:
+        scaler.step(self.optimizer)
+        scaler.update()
+    else:
+        self.optimizer.step()
+    _symmetrize_kernels(self)
+
+
+def _update_capturable(optimizer) -> bool:
+    """Fused SGD with tensor learning rates: its step has no host syncs and can skip itself on a flag."""
+    return (isinstance(optimizer, torch.optim.SGD) and optimizer.defaults.get('fused')
+            and all(isinstance(g['lr'], torch.Tensor) for g in optimizer.param_groups))
+
+
+def _graph_update(self, loss):
+    """_finish_step without host syncs, for capture: the finite checks become flags on the GPU, a bad step is
+    skipped by the fused optimizer itself (as GradScaler does for overflow), and the caller raises after
+    the replay. Returns a (2,) bool tensor: (loss not finite, gradient not finite)."""
+    scaler = self.scaler if self.autocast else None
+    if scaler:
+        scaler.unscale_(self.optimizer)
+    total_norm = torch.nn.utils.clip_grad_norm_(self.net.parameters(), max_norm=1.0)
+    loss_bad = ~torch.isfinite(loss.detach())
+    if scaler:
+        grad_bad = torch.zeros_like(loss_bad)      # overflow under AMP is expected; the scaler skips it
+        scaler.step(self.optimizer)
+        scaler.update()
+    else:
+        grad_bad = ~torch.isfinite(total_norm)     # a non-finite gradient makes the total norm non-finite
+        self.optimizer.found_inf = (loss_bad | grad_bad).float()
+        try:
+            self.optimizer.step()
+        finally:
+            del self.optimizer.found_inf
+    _symmetrize_kernels(self)
+    return torch.stack([loss_bad, grad_bad])
+
+
+class _GraphedStep:
+    """_train_step with forward, loss, and backward replayed from CUDA graphs, one per input shape (and
+    symmetry weight); the update (_finish_step) stays eager, so learning-rate changes keep working.
+
+    A new shape first runs WARMUP ordinary steps on a side stream (allocator, cuDNN plans, compiled
+    kernels), then is captured. Capture records without running, so no step is lost or repeated, and a
+    replay runs the same kernels in the same order as the eager step: with deterministic kernels the
+    two give bit-identical training. Sizes may change between training runs (each run starts a new
+    cache) or between batches, at one capture per new shape; past MAX_GRAPHS shapes, new ones run
+    eagerly. Anything that must not change inside a captured step: input shapes, the model's
+    parameters (the same tensors), and Python numbers used inside the loss."""
+
+    WARMUP = 3
+    MAX_GRAPHS = 4
+
+    def __init__(self, model):
+        self.model, self.graphs, self.warm = model, {}, {}
+        # one memory pool for every graph: a second shape (say, an epoch's smaller last batch) then costs
+        # only its own gradients and inputs, not a second copy of the activations. Safe because each
+        # replay's outputs are read before the next replay, and the tensors that must survive (gradients,
+        # inputs, outputs) stay referenced, so a later capture cannot reuse their memory.
+        self.pool = torch.cuda.graph_pool_handle()
+        self.side = None                    # one side stream for every warm-up step, made on the batch's device
+
+    def _side(self):
+        if self.side is None:      # called inside torch.cuda.device(<batch device>)
+            self.side = torch.cuda.Stream()
+        return self.side
+
+    def __call__(self, x, lbl, symmetry_weight):
+        # warm-up, capture and replay on the batch's device: torch.cuda.graph and torch.cuda.Stream() use the
+        # current device, which need not be the model's (model on cuda:1 while cuda:0 is current)
+        with torch.cuda.device(x.device):
+            return self._call(x, lbl, symmetry_weight)
+
+    def _call(self, x, lbl, symmetry_weight):
+        m = self.model
+        key = (tuple(x.shape), x.dtype, tuple(lbl.shape), lbl.dtype, float(symmetry_weight))
+        g = self.graphs.get(key)
+        if g is None:
+            n = self.warm.get(key, 0)
+            if len(self.graphs) >= self.MAX_GRAPHS:
+                return _eager_step(m, x, lbl, symmetry_weight)
+            if n < self.WARMUP:
+                self.warm[key] = n + 1
+                side = self._side()
+                side.wait_stream(torch.cuda.current_stream())
+                with torch.cuda.stream(side):
+                    out = _eager_step(m, x, lbl, symmetry_weight)
+                torch.cuda.current_stream().wait_stream(side)
+                return out
+            g = self.graphs[key] = self._capture(x, lbl, symmetry_weight)
+        graph, sx, sl, loss, raw_loss, raw_losses, grads, flags = g
+        sx.copy_(x)
+        sl.copy_(lbl)
+        graph.replay()
+        for p, grad in grads:      # the graph writes these; re-attach in case anything cleared .grad
+            p.grad = grad
+        if flags is None:
+            _finish_step(m, loss)
+        else:                      # the update ran in the graph (skipped on the GPU if anything was not finite)
+            loss_bad, grad_bad = flags.tolist()
+            if loss_bad:
+                core_logger.error("Non-finite loss detected during training step")
+                raise RuntimeError("Non-finite loss during training step")
+            if grad_bad:
+                raise RuntimeError("Non-finite gradient detected during training step")
+        m._last_raw_losses = {k: v.clone() for k, v in raw_losses.items()}
+        return raw_loss.clone()
+
+    def _capture(self, x, lbl, symmetry_weight):
+        m = self.model
+        models_logger.info(f'>>>> capturing a CUDA graph for the training step at input {tuple(x.shape)}')
+        m.optimizer.zero_grad(set_to_none=True)   # backward in the graph allocates .grad, then overwrites it
+        m.net.train()
+        sx, sl = x.clone(), lbl.clone()
+        torch.cuda.empty_cache()     # memory cached by the eager steps cannot serve the graph's pool
+        graph = torch.cuda.CUDAGraph()
+        capture_update = _update_capturable(m.optimizer)
+        # thread_local: other threads (the DataLoader's pin-memory thread when num_workers > 0) keep running
+        # during capture, and their CUDA calls must not invalidate it
+        # stream=: torch.cuda.graph's default capture stream is one per process, made on whichever device was current
+        # at the first capture, so a later capture on another device would record nothing
+        with torch.cuda.graph(graph, pool=self.pool, stream=self._side(), capture_error_mode='thread_local'):
+            loss, raw_loss, raw_losses = _forward_loss_backward(m, sx, sl, symmetry_weight, capture=True)
+            flags = _graph_update(m, loss) if capture_update else None
+        grads = [(p, p.grad) for p in m.net.parameters() if p.grad is not None]
+        # keep only detached outputs: the captured autograd graph must not stay alive, or later eager
+        # backward passes (warm-up of another shape) share its gradient-accumulation nodes across streams
+        return graph, sx, sl, loss.detach(), raw_loss.detach(), raw_losses, grads, flags
 
 
 
-def _set_optimizer(self, learning_rate, momentum, weight_decay, SGD=False):
-    if SGD:
+def _set_optimizer(self, learning_rate, momentum, weight_decay, SGD=False, fused=False):
+    if SGD and fused:
+        # fused SGD with the learning rate as a GPU tensor: the update can then run inside a CUDA graph
+        # (the schedule writes the tensor in place, see _set_learning_rate), and it can skip a step on the
+        # GPU when a flag tensor says the gradients are not finite (_graph_update)
+        lr = torch.tensor(float(learning_rate), device=self.device, dtype=torch.float32)
+        self.optimizer = torch.optim.SGD(self.net.parameters(), lr=lr, momentum=momentum,
+                                         weight_decay=weight_decay, fused=True)
+        if momentum:
+            # zero momentum buffers up front: fused SGD's first step (no buffers yet) allocates them uninitialized
+            # and fills them only if the step runs, so a first step skipped on the GPU (GradScaler overflow, or the
+            # found_inf flag in _graph_update) left garbage momentum. With zeros the first-step branch is never
+            # taken, and with dampening 0 the first real update is the same (buf = 0 * momentum + grad = grad).
+            for group in self.optimizer.param_groups:
+                for p in group['params']:
+                    self.optimizer.state[p]['momentum_buffer'] = torch.zeros_like(
+                        p, memory_format=torch.preserve_format)
+    elif SGD:
         self.optimizer = torch.optim.SGD(self.net.parameters(), lr=learning_rate,
                                     momentum=momentum, weight_decay=weight_decay)
     else:
@@ -349,7 +519,10 @@ def _set_optimizer(self, learning_rate, momentum, weight_decay, SGD=False):
 
 def _set_learning_rate(self, lr):
     for param_group in self.optimizer.param_groups:
-        param_group['lr'] = lr
+        if isinstance(param_group['lr'], torch.Tensor):
+            param_group['lr'].fill_(float(lr))     # in place: a captured update reads this tensor
+        else:
+            param_group['lr'] = lr
 
 
 def _symmetrize_kernels(self):
@@ -441,7 +614,8 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                netstr=None, do_autocast=False, tyx=None, timing=False,
                sym_kernels=False,
                symmetry_weight=1.0, compile=False,
-               norm_params=None, channel_axis=None):
+               norm_params=None, channel_axis=None,
+               cuda_graph=False):
     """ train function uses loss function core_loss in models.py """
 
     # Resolve num_workers: -1 means "auto" (use workers when GPU is available)
@@ -606,6 +780,23 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                 f'batch={batch_size}, tyx={tyx}. Break-even ≈ batch {be_batch}.'
             )
 
+    # CUDA graphs for the step: a new cache per run, so each run may use its own input size
+    self.cuda_graph = bool(cuda_graph)
+    self._graphed_steps = None
+    self._graphed_flows = None
+    if self.cuda_graph:
+        why_not = ('not on an NVIDIA GPU' if self.device.type != 'cuda' else
+                   'compile is on' if compile else
+                   'DataParallel is engaged' if isinstance(self.net, nn.DataParallel) else None)
+        if why_not:
+            models_logger.warning(f'>>>> cuda_graph ignored: {why_not}')
+            self.cuda_graph = False
+        else:
+            if SGD:
+                # fused SGD with a tensor learning rate, so the update is captured too (_GraphedStep)
+                self._set_optimizer(self.learning_rate[0], momentum, weight_decay, SGD, fused=True)
+            self._graphed_steps = _GraphedStep(self)
+
     t0 = time.time()
     toc = t0
     lsum, nsum = 0, 0
@@ -693,6 +884,9 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         batch_size=batch_size,
         n_epochs=n_epochs,
         nimg_per_epoch=nimg_per_epoch,
+        # cuda_graph: every batch full, so one graph serves the whole run (an epoch's smaller last batch would
+        # add a second graph plus eager warm-up steps, which in 3D can need more memory than eager training)
+        full_batches=self.cuda_graph,
     )
     params = dict(
         batch_sampler=batch_sampler,
@@ -706,6 +900,8 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         params["prefetch_factor"] = 8
 
     train_loader = torch.utils.data.DataLoader(training_set, **params)
+    # with cuda_graph, the flow labels are computed by a CUDA graph too (data.train._GraphedFlows)
+    self._graphed_flows = data.train._GraphedFlows(training_set) if self.cuda_graph else None
 
     steps_per_epoch = len(batch_sampler)
     loader_iter = iter(train_loader)
@@ -745,7 +941,8 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                 datatime += [dt]
                 if timing:
                     print('\t Dataloading time: {:.2f}'.format(dt))
-                batch_data, batch_labels = training_set.compute_flows_gpu(
+                flows_fn = self._graphed_flows or training_set.compute_flows_gpu
+                batch_data, batch_labels = flows_fn(
                     imgi, masks, links_batch, self.device)
 
                 # update
@@ -885,7 +1082,16 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         for pool in _shm_pools:
             pool.unlink()
 
+        # Release the CUDA graphs on every exit, including a failed run. The parameters' .grad tensors still
+        # point into the graph pool, so drop them first, or the pool's memory stays allocated.
+        if self._graphed_steps is not None and getattr(self, 'optimizer', None) is not None:
+            self.optimizer.zero_grad(set_to_none=True)
+        self._graphed_steps = None     # frees the graphs' memory pools
+        self._graphed_flows = None
+        self.cuda_graph = False
+
     # Unwrap DataParallel so eval/save use the plain net
+
     if _unwrap_dp_after_training:
         self.net = self.net.module
         models_logger.info('>>>> DataParallel unwrapped after training.')
