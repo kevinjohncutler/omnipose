@@ -14,7 +14,8 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
          resample=True, show_progress=True,
          compute_masks=True, stitch_threshold=0.0,
          omni=True, calc_trace=False, verbose=False, transparency=False,
-         loop_run=False, model_loaded=False, **kwargs):
+         loop_run=False, model_loaded=False, cuda_graph=False, autocast=False, cudnn_benchmark=False,
+         net_output=None, return_net_output=False, **kwargs):
     """
         Evaluation for OmniModel. Segment list of images x, or 4D array - Z x nchan x Y x X
 
@@ -115,6 +116,36 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
 
         model_loaded: bool (optional, default False)
             internal variable for determining if model has been loaded, used in __main__.py
+
+        cuda_graph: bool (optional, default False)
+            replay the network forward from a CUDA graph, one per input shape (NVIDIA GPUs, untiled
+            evaluation): a shape runs eagerly the first time and is captured the second time it is seen.
+            Same kernels in the same order, so outputs are bit-identical to eager. Pays off only where the
+            forward is launch-bound (small images, fast GPUs); each captured shape keeps its own activation
+            memory.
+
+        cudnn_benchmark: bool (optional, default False)
+            let cuDNN time its deterministic algorithms for each new input shape and keep the fastest
+            (torch.backends.cudnn.benchmark during the forward; cudnn.deterministic stays on). Identical masks
+            on every test image, 5 to 30% faster forward, but the first call at each shape pays the timing,
+            and the chosen algorithm (and so the last bits of the network output) can differ between runs.
+
+        autocast: bool, str, or torch.dtype (optional, default False)
+            run the network forward under mixed precision (True or 'bf16' = bfloat16; 'fp16' = float16).
+            On an RTX 5060 Ti bfloat16 cut eval time by 26% (2D) and 48% (3D), but the masks change (3D
+            agreement with fp32: Jaccard index 0.82 at IoU 0.8), and float16 overflowed to NaN in
+            bact_phase_omni and gave no masks with plant_omni.
+
+        return_net_output: bool (optional, default False)
+            also return the network output of every image as ``result.net_output``: a list of
+            (nclasses, *spatial) tensors on the model device, unpadded and resampled, i.e. exactly what
+            mask reconstruction reads. An attribute only, so ``masks, flows = result`` still unpacks.
+
+        net_output: list of tensors or arrays (optional, default None)
+            a previous call's ``result.net_output``: skip image preprocessing and the network and
+            reconstruct masks from these outputs (x then only has to have the same number of images).
+            Masks are bit-identical to a full call with the same image and model, so a sweep over
+            mask_threshold (or other reconstruction settings) runs the network once. Not with do_3D.
 
         Returns
         -------
@@ -229,6 +260,8 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
     # ------------------------------------------------------------------ #
     # do_3D: run 2D model on three orthogonal planes and combine results.
     # ------------------------------------------------------------------ #
+    if do_3D and (net_output is not None or return_net_output):
+        raise NotImplementedError('net_output / return_net_output are not supported with do_3D')
     if do_3D:
         dist3d, dP3d, bd3d, masks3d, p3d, tr3d, aff3d, rgb3d = [], [], [], [], [], [], [], []
 
@@ -271,8 +304,12 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
         flows = [Result(rgb=t[0], dP=t[1], dist=t[2], p=t[3], bd=t[4], traces=t[5], affinity=t[6]) for t in zip(rgb3d, dP3d, dist3d, p3d, bd3d, tr3d, aff3d)]
         return Result(masks=np.array(masks3d), flows=flows)
 
-    # --- Wrap raw inputs into EvalSet ---
-    if not is_dataset:
+    # --- Wrap raw inputs into EvalSet (not needed when the network outputs are given) ---
+    if net_output is not None:
+        if len(net_output) != (len(x) if is_dataset else len(x_list)):
+            raise ValueError(f'net_output has {len(net_output)} entries for '
+                             f'{len(x) if is_dataset else len(x_list)} images')
+    elif not is_dataset:
         def _channels_for(i):
             if channels is None:
                 return None
@@ -303,7 +340,7 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
                     rescale_factor=rescale_factor, channel_axis=1,
                     batch_mode=batch_mode, max_batch_size=loader_batch_size,
                     tile=tile)
-    else:
+    elif is_dataset:
         # User-passed dataset — update config and rebuild plan
         x.tile           = tile
         x.normalize      = False
@@ -324,8 +361,18 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
 
     dist, dP, bd, masks, bounds, p, tr, affinity, flow_RGB = [], [], [], [], [], [], [], [], []
 
-    progress_bar = tqdm(total=len(x), disable=not show_progress)
-    for batch, inds, subs in x.iter_batches():
+    def _network_outputs():
+        """Yield (yf_list, inds): per-image network outputs (nclasses, *spatial) on the device,
+        unpadded and resampled to the native shape, and their image indices."""
+        if net_output is not None:
+            # replay the original batches: the 2D batched path takes niter from the whole batch
+            for inds in getattr(net_output, 'batches', None) or [[i] for i in range(len(net_output))]:
+                yield [torch.as_tensor(net_output[i], device=self.device) for i in inds], list(inds)
+            return
+        for batch, inds, subs in x.iter_batches():
+            yield _forward_batch(batch, inds, subs), inds
+
+    def _forward_batch(batch, inds, subs):
         batch = batch.float()
         if (normalize or invert) and is_dataset:
             # User-passed datasets are normalized here, per batch (arrays were normalized above).
@@ -351,6 +398,13 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
                 yf_batch = x._run_tiled(batch, self, batch_size=batch_size,
                                         bsize=bsize, augment=augment, tile_overlap=tile_overlap,
                                         normalize=False)
+            elif cuda_graph or autocast or cudnn_benchmark:
+                _bench0 = torch.backends.cudnn.benchmark
+                torch.backends.cudnn.benchmark = bool(cudnn_benchmark) or _bench0
+                try:
+                    yf_batch = _eval_forward(self, batch, cuda_graph, autocast)
+                finally:
+                    torch.backends.cudnn.benchmark = _bench0
             else:
                 yf_batch = self.run_network(batch, to_numpy=False)[0]
         del batch
@@ -372,6 +426,16 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
                            ).squeeze(0)
                 for i, t in enumerate(yf_list)
             ]
+        return yf_list
+
+    nimg_total = len(net_output) if net_output is not None else len(x)
+    yf_keep = _NetOutput() if return_net_output else None
+    progress_bar = tqdm(total=nimg_total, disable=not show_progress)
+    for yf_list, inds in _network_outputs():
+        nimg = len(yf_list)
+        if yf_keep is not None:
+            yf_keep.batches.append(list(range(len(yf_keep), len(yf_keep) + nimg)))
+            yf_keep.extend(yf_list)
 
         # --- Batched GPU pre-processing: hysteresis threshold + Euler integration ---
         # Enabled when all images in the batch share the same spatial shape (pad/group mode)
@@ -410,9 +474,11 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
                     _dP / 5., _niter, omni=omni, suppress=_suppress
                 )  # (B, D, *spatial)
 
+                # one download each for the whole batch, not two per image
+                _iscell_np = _iscell.cpu().numpy()
+                _p_np = _p_batch.cpu().numpy()
                 for _i in range(nimg):
-                    _pre[_i] = (_iscell[_i].cpu().numpy(),
-                                _p_batch[_i].cpu().numpy())
+                    _pre[_i] = (_iscell_np[_i], _p_np[_i])
                 del _p_batch
 
             else:
@@ -431,9 +497,10 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
 
             flow_RGB.append(plot.rgb_flow(dP_gpu.unsqueeze(0), transparency=transparency).detach().cpu().numpy()[0])
 
-            dP_i   = dP_gpu.detach().cpu().numpy()
-            dist_i = dist_gpu.detach().cpu().numpy()
-            bd_i   = bd_gpu.detach().cpu().numpy() if bd_gpu is not None else None
+            yf_np  = yf_i.detach().cpu().numpy()      # one download for flows, distance, and boundary
+            dP_i   = yf_np[:self.dim]
+            dist_i = yf_np[self.dim]
+            bd_i   = yf_np[self.dim + 1] if bd_gpu is not None else None
 
             dP.append(dP_i)
             dist.append(dist_i)
@@ -470,5 +537,88 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
                     traces=t[5], affinity=t[6], bounds=t[7])
              for t in zip(flow_RGB, dP, dist, _safe_array(p), bd,
                           _safe_array(tr), affinity, _safe_array(bounds))]
-    return Result(masks=masks, flows=flows)
+    result = Result(masks=masks, flows=flows)
+    if return_net_output:
+        result.net_output = yf_keep      # attribute only: `masks, flows = result` still unpacks
+    return result
 
+
+
+class _NetOutput(list):
+    """eval(return_net_output=True): per-image network outputs in input order, plus the batches they were
+    computed in (``batches``: lists of positions), so a call with net_output= groups images the same way."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.batches = []
+
+
+# ---------------------------------------------------------------------------------------------------------- #
+# Network forward for eval(): CUDA graphs per input shape, optional autocast
+# ---------------------------------------------------------------------------------------------------------- #
+
+class _GraphedForward:
+    """The eval network forward replayed from CUDA graphs, one per input shape (the training-side
+    _GraphedStep pattern without the backward). A shape runs eagerly on a side stream the first time it is
+    seen (warm-up: cuDNN handles, allocator) and is captured the second time; replays run the same kernels
+    in the same order as the eager forward, so outputs are bit-identical. Past MAX_GRAPHS shapes, new shapes
+    run eagerly. Every graph shares one memory pool; outputs are cloned out of it before returning."""
+
+    MAX_GRAPHS = 8
+
+    def __init__(self, net):
+        self.net, self.graphs, self.seen = net, {}, set()
+        self.pool = torch.cuda.graph_pool_handle()
+        self.side = None
+
+    def __call__(self, x, amp):
+        with torch.cuda.device(x.device):
+            key = (tuple(x.shape), x.dtype, amp)
+            g = self.graphs.get(key)
+            if g is None:
+                if key not in self.seen or len(self.graphs) >= self.MAX_GRAPHS:
+                    self.seen.add(key)
+                    if self.side is None:
+                        self.side = torch.cuda.Stream()
+                    self.side.wait_stream(torch.cuda.current_stream())
+                    with torch.cuda.stream(self.side):
+                        y = _forward_eager(self.net, x, amp)
+                    torch.cuda.current_stream().wait_stream(self.side)
+                    y.record_stream(torch.cuda.current_stream())
+                    return y
+                g = self.graphs[key] = self._capture(x, amp)
+            graph, sx, sy = g
+            sx.copy_(x)
+            graph.replay()
+            return sy.clone()
+
+    def _capture(self, x, amp):
+        models_logger.info(f'>>>> capturing a CUDA graph for the eval forward at input {tuple(x.shape)}')
+        sx = x.clone()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, pool=self.pool, stream=self.side, capture_error_mode='thread_local'):
+            sy = _forward_eager(self.net, sx, amp, cache_enabled=False)
+        return graph, sx, sy
+
+
+def _forward_eager(net, x, amp, cache_enabled=True):
+    with torch.no_grad():
+        if amp is None:
+            return net(x)[0]
+        with torch.autocast(x.device.type, dtype=amp, cache_enabled=cache_enabled):
+            return net(x)[0].float()
+
+
+def _eval_forward(self, batch, cuda_graph, autocast):
+    """self.run_network(batch, to_numpy=False)[0] with the eval() cuda_graph / autocast options."""
+    amp = None
+    if autocast:
+        amp = (autocast if isinstance(autocast, torch.dtype)
+               else {'fp16': torch.float16, 'float16': torch.float16}.get(str(autocast).lower(), torch.bfloat16))
+    self.net.eval()
+    if cuda_graph and batch.is_cuda:
+        gf = getattr(self, '_eval_graphs', None)
+        if gf is None or gf.net is not self.net:
+            gf = self._eval_graphs = _GraphedForward(self.net)
+        return gf(batch, amp)
+    return _forward_eager(self.net, batch, amp)

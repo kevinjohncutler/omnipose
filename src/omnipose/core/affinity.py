@@ -441,6 +441,67 @@ def affinity_to_masks(affinity_graph,neigh_inds,iscell, coords,
         
 
 
+def get_neighbors_torch(coords, steps, shape, pad=0):
+    """utils.get_neighbors on the device, integer-exact: (dim, nsteps, npix) neighbor coordinates of the
+    foreground pixels `coords` (dim, npix), clamped like the CPU version (a step that would leave the
+    unpadded grid through its edge row stays on the pixel)."""
+    st = torch.as_tensor(np.asarray(steps), dtype=torch.long, device=coords.device)   # (nsteps, dim)
+    out = []
+    for d, size in enumerate(shape):
+        edge = torch.zeros(size, dtype=torch.bool, device=coords.device)
+        e = torch.tensor([-1 + pad, size - pad])
+        edge[e[(e >= 0) & (e < size)].to(coords.device)] = True
+        X = coords[d][None] + st[:, d, None]                        # (nsteps, npix)
+        Xc = X.clamp(0, size - 1)
+        Xs = (X + st[:, d, None]).clamp(0, size - 1)
+        oob = edge[Xc] & ~edge[Xs]
+        out.append(torch.where(oob, coords[d][None], Xc))
+    return torch.stack(out)
+
+
+def affinity_to_masks_torch(affinity_graph, neigh_inds, coords, shape):
+    """affinity_to_masks (cardinal edges, all pixels) on the device, label for label.
+
+    affinity_graph (nsteps, npix) bool and neigh_inds (nsteps, npix) long are the sparse graph on the
+    device; coords (dim, npix). The CPU version joins pixels with a numba union-find whose roots are
+    component minima and numbers components by their smallest pixel index. Here every pixel takes the
+    minimum index over its component by min-propagation along the edges plus pointer jumping, which
+    converges to the same minima whatever the order of the scatter, so the numbering (including the
+    gaps left by singletons) is identical."""
+    dim = len(shape)
+    nstep, npix = affinity_graph.shape
+    dev = affinity_graph.device
+    px = torch.arange(npix, device=dev)
+    rows, cols = [], []
+    for s in utils.kernel_setup(dim)[1][1]:
+        ni = neigh_inds[s]
+        valid = (px <= ni) & affinity_graph[s]
+        rows.append(px[valid])
+        cols.append(ni[valid])
+    rows, cols = torch.cat(rows), torch.cat(cols)
+
+    lab = px.clone()
+    while True:
+        m = torch.minimum(lab[rows], lab[cols])
+        new = lab.clone()
+        new.scatter_reduce_(0, rows, m, reduce='amin')
+        new.scatter_reduce_(0, cols, m, reduce='amin')
+        new = new[new]                       # pointer jumping: a label is a pixel of the same component
+        new = new[new]
+        if torch.equal(new, lab):
+            break
+        lab = new
+    raw = torch.unique(lab, return_inverse=True)[1] + 1      # rank of the component minimum, from 1
+    has_edge = torch.zeros(npix, dtype=torch.bool, device=dev)
+    has_edge[rows] = True
+    has_edge[cols] = True
+    comp_id = torch.where(has_edge, raw, 0)
+    comp_id[affinity_graph.sum(0) < dim] = 0                 # the CPU version's `gone`
+    labels = torch.zeros(shape, dtype=torch.long, device=dev)
+    labels[tuple(coords)] = comp_id
+    return labels
+
+
 def boundary_to_affinity(masks,boundaries):  # pragma: no cover
     """
     This function converts boundary+interior labels to an affinity graph. 

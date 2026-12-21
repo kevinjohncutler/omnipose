@@ -270,10 +270,18 @@ def validate(model, vimg, vlab, kw, thresholds=(0.0,)):
     sweep, best, best_ap, fields = {}, None, None, {}
     from tolerant import border_filter, ji_curves
     vlab_s = [border_filter(x) for x in vlab]   # paper protocol: small edge masks removed from truth and prediction
+    # The network runs once per volume (first threshold); only mask reconstruction depends on the threshold,
+    # so the other thresholds reuse that output (eval net_output=; masks bit-identical to separate calls).
+    # The outputs wait in host memory: smaller than the masks of every threshold, and off the GPU.
+    net_outs = [None] * len(vimg)
     for k, mt in enumerate(thresholds):
         results, preds = [], []
-        for im in vimg:
-            r = model.eval(im, **{**kw, "mask_threshold": mt})
+        for j, im in enumerate(vimg):
+            r = model.eval(im, **{**kw, "mask_threshold": mt}, net_output=net_outs[j],
+                           return_net_output=k == 0 and len(thresholds) > 1)
+            if k == 0 and len(thresholds) > 1:
+                net_outs[j] = r.net_output
+                net_outs[j][:] = [t.cpu() for t in net_outs[j]]   # in place: keeps the batch grouping
             m = np.asarray(r.masks)
             preds.append(np.squeeze(m, 0).astype(np.int32) if m.ndim > im.ndim else m.astype(np.int32))
             if k == 0:

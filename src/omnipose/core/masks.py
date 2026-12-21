@@ -8,6 +8,8 @@ from .affinity import (
     affinity_to_boundary,
     affinity_to_boundary_gpu,
     affinity_to_masks,
+    affinity_to_masks_torch,
+    get_neighbors_torch,
 )
 from .diam import diameters, dist_to_diam
 from .fields import div_rescale
@@ -151,15 +153,7 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
 
             # iscell_pad, coords, shape — small arrays, always needed
             iscell_pad = mask_pad.cpu().numpy().astype(bool)
-            coords = np.array(np.nonzero(iscell_pad)).astype(np.int32)
             shape = iscell_pad.shape
-
-            # neighbors always needed for augmented_affinity output; ind_matrix built directly
-            # (get_neigh_inds is only needed for despur/cluster — deferred below)
-            neighbors = utils.get_neighbors(tuple(coords), steps, dim, shape, pad=pad)
-            npix = coords.shape[1]
-            ind_matrix = -np.ones(shape, int)
-            ind_matrix[tuple(coords)] = np.arange(npix)
 
             despur = dim == 2 and despur
             if verbose and not despur:
@@ -172,7 +166,37 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
             # 3D fields: JI 0.016 at IoU 0.9 versus 0.97 for the graph labels).
             cluster = cluster or dim > 2
 
-            if cluster or despur:
+            # On CUDA the sparse graph (neighbors, pixel indices, sparse affinity) and its connected
+            # components stay on the GPU, and the augmented affinity output is assembled there too:
+            # integer-exact, the same labels as the CPU path (3D volume 64x224x224: 0.35 s of CPU work
+            # becomes ~0.1 s).
+            _graph_gpu = (cluster and not despur and torch.device(_device).type == 'cuda'
+                          and affinity_graph_gpu.shape[1:] == shape)
+            if _graph_gpu:
+                coords_t = torch.nonzero(mask_pad > 0).T            # row-major, the order of np.nonzero
+                neighbors_t = get_neighbors_torch(coords_t, steps, shape, pad=pad)
+                npix = coords_t.shape[1]
+                ind_matrix_t = torch.full(shape, -1, dtype=torch.long, device=coords_t.device)
+                ind_matrix_t[tuple(coords_t)] = torch.arange(npix, device=coords_t.device)
+                neigh_inds_t = ind_matrix_t[tuple(neighbors_t)]      # (nsteps, npix)
+                affinity_t = affinity_graph_gpu[(slice(None), *coords_t)]
+                labels = affinity_to_masks_torch(affinity_t, neigh_inds_t, coords_t, shape).cpu().numpy()
+                coords = coords_t.cpu().numpy().astype(np.int32)
+                affinity_graph = affinity_t.cpu().numpy()
+                bounds = affinity_to_boundary(iscell_pad, affinity_graph, tuple(coords))
+                neighbors = ind_matrix = None
+            else:
+                coords = np.array(np.nonzero(iscell_pad)).astype(np.int32)
+                # neighbors always needed for augmented_affinity output; ind_matrix built directly
+                # (get_neigh_inds is only needed for despur/cluster — deferred below)
+                neighbors = utils.get_neighbors(tuple(coords), steps, dim, shape, pad=pad)
+                npix = coords.shape[1]
+                ind_matrix = -np.ones(shape, int)
+                ind_matrix[tuple(coords)] = np.arange(npix)
+
+            if _graph_gpu:
+                pass
+            elif cluster or despur:
                 # Sparse CPU format required: numba union-find (cluster) or numba (despur)
                 affinity_graph = affinity_graph_gpu.cpu().numpy()[(Ellipsis,) + tuple(coords)]
                 neigh_inds = ind_matrix[tuple(neighbors)]   # (nsteps, npix)
@@ -222,7 +246,12 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
             coords = np.array(np.nonzero(iscell_pad)).astype(np.int32)
             shape = iscell_pad.shape
 
-            if omni:
+            # With p given (eval's batched GPU Euler path) the rescaled flow and niter feed nothing below
+            # (they are used only by the integration and by get_masks_cp), so skip div_rescale and diameters.
+            _need_flow = p is None or not (omni or override)
+            if not _need_flow:
+                dP_ = dP
+            elif omni:
                 if suppress:
                     dP_ = div_rescale(dP, iscell_np) / rescale_factor
                 else:
@@ -241,7 +270,7 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
             bd_pad = np.pad(bd, pad)
             bounds = None
 
-            if niter is None:
+            if niter is None and _need_flow:
                 niter = int(diameters(iscell, dist))
 
             if p is None:
@@ -264,7 +293,13 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                 tr = []
                 if verbose:
                     omnipose_logger.info('p given')
-                p[:, ~iscell_pad] = np.stack(np.nonzero(~iscell_pad))
+                # background pixels keep their own coordinates (= p[:, ~iscell_pad] = np.nonzero(~iscell_pad)),
+                # written per axis from a broadcast arange instead of materializing every background index
+                _bg = ~iscell_pad
+                for _d in range(p.shape[0]):
+                    _ax = np.arange(_bg.shape[_d], dtype=p.dtype).reshape(
+                        [-1 if _k == _d else 1 for _k in range(_bg.ndim)])
+                    np.copyto(p[_d], _ax, where=_bg)
 
             if omni or override:
                 steps, inds, idx, fact, sign = utils.kernel_setup(dim)
@@ -290,7 +325,7 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                                                use_gpu=use_gpu,
                                                device=device,
                                                omni=omni)
-                _, labels = np.unique(labels, return_inverse=True)
+                labels = _unique_inverse(labels)
                 labels = np.reshape(labels, shape0).astype(np.int32)
 
         masks = utils.fill_holes_and_remove_small_masks(labels, min_size=min_size, max_size=max_size,
@@ -310,7 +345,7 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
             affinity_seg = False
 
         if not affinity_seg:
-            bounds = find_boundaries(masks, mode='inner', connectivity=dim)
+            bounds = _find_boundaries_inner(masks, dim, device if use_gpu else None)
             # todo: replace this with masks to affinity followed by affinity to boundary? 
         
         # if bounds is None:
@@ -331,7 +366,14 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
         masks_unpad = masks[unpad] if pad else masks
         bounds_unpad = bounds[unpad] if pad else bounds
 
-        if affinity_seg:
+        if affinity_seg and _graph_gpu:
+            # the same array as below, gathered on the GPU and downloaded once
+            coords_remaining = torch.nonzero(torch.from_numpy(masks != 0).to(coords_t.device)).T
+            inds_remaining = ind_matrix_t[tuple(coords_remaining)]
+            augmented_affinity = torch.cat((neighbors_t[..., inds_remaining] - pad,
+                                            affinity_t[None][..., inds_remaining].long())).cpu().numpy()
+            del neighbors_t, ind_matrix_t, neigh_inds_t, affinity_t
+        elif affinity_seg:
             coords_remaining = np.nonzero(masks)
             inds_remaining = ind_matrix[coords_remaining]
             affinity_graph_unpad = affinity_graph[:, inds_remaining]
@@ -369,6 +411,49 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
             omnipose_logger.info('\tno objects found')
 
     return (*ret,)
+
+
+def _edge_frame(shape, width):
+    """Boolean array that is True within `width` pixels of any edge: what binary_dilation of an all-False
+    array with border_value=1 and iterations=width (cross structuring element) produces."""
+    out = np.zeros(shape, bool)
+    for ax, n in enumerate(shape):
+        sl = [slice(None)] * len(shape)
+        sl[ax] = slice(0, min(width, n)); out[tuple(sl)] = True
+        sl[ax] = slice(max(n - width, 0), n); out[tuple(sl)] = True
+    return out
+
+
+def _unique_inverse(labels):
+    """np.unique(labels, return_inverse=True)[1] for non-negative integer labels, by a lookup table: O(N)
+    instead of a sort of every pixel. Each label becomes its rank among the labels present."""
+    lab = np.asarray(labels)
+    if (lab.size == 0 or lab.dtype.kind not in "ui" or lab.min() < 0
+            or int(lab.max()) > 4 * lab.size + 1024):
+        return np.unique(lab, return_inverse=True)[1].reshape(lab.shape)
+    present = np.bincount(lab.ravel()) > 0
+    lut = np.cumsum(present) - 1
+    return lut[lab]
+
+
+def _find_boundaries_inner(masks, dim, device=None):
+    """skimage.segmentation.find_boundaries(masks, mode='inner', connectivity=dim) on a torch device:
+    a pixel is boundary when the max and the min label over its full 3**dim neighborhood (edge pixels
+    replicated, as skimage's reflect mode does for a 3-wide footprint) differ and it is foreground.
+    Integer-exact; falls back to skimage without a device, above 3D, or past 2**24 labels."""
+    if (device is None or dim not in (2, 3) or masks.ndim != dim or masks.size == 0
+            or int(masks.max()) >= 2 ** 24 or int(masks.min()) < 0):
+        return find_boundaries(masks, mode='inner', connectivity=dim)
+    F = torch.nn.functional
+    pool = F.max_pool2d if dim == 2 else F.max_pool3d
+    m = np.ascontiguousarray(masks)
+    if m.dtype == np.uint32:   # torch has no general uint32 support; labels < 2**24 have the same bits as int32
+        m = m.view(np.int32)
+    x = torch.from_numpy(m).to(device).float()[None, None]
+    xp = F.pad(x, (1, 1) * dim, mode='replicate')
+    hi = pool(xp, 3, stride=1)
+    lo = -pool(-xp, 3, stride=1)
+    return ((hi != lo) & (x != 0))[0, 0].cpu().numpy()
 
 
 def get_masks(p, bd, dist, mask, inds, nclasses=2, cluster=False,
@@ -439,9 +524,9 @@ def get_masks(p, bd, dist, mask, inds, nclasses=2, cluster=False,
         skelmask = np.zeros_like(dist, dtype=bool)
         skelmask[new_px] = 1
 
-        border_mask = np.zeros(skelmask.shape, dtype=bool)
-        border_px = border_mask.copy()
-        border_mask = binary_dilation(border_mask, border_value=1, iterations=5)
+        border_px = np.zeros(skelmask.shape, dtype=bool)
+        # = binary_dilation(zeros, border_value=1, iterations=5): every pixel within 5 of an image edge
+        border_mask = _edge_frame(skelmask.shape, 5)
 
         border_px[border_mask] = skelmask[border_mask]
         if verbose:
@@ -523,7 +608,11 @@ def remove_bad_flow_masks(masks, flows, coords=None, affinity_graph=None, thresh
     """Remove masks which have inconsistent flows."""
     merrors, _ = flow_error(masks, flows, coords, affinity_graph, use_gpu, device, omni)
     badi = 1 + (merrors > threshold).nonzero()[0]
-    masks[np.isin(masks, badi)] = 0
+    if len(badi):
+        # lookup table instead of np.isin (a sort of every pixel); flow_error renumbered masks to 0..N
+        bad = np.zeros(int(masks.max()) + 1, bool)
+        bad[badi] = True
+        masks[bad[masks]] = 0
     return masks
 
 
@@ -547,10 +636,15 @@ def flow_error(maski, dP_net, coords=None, affinity_graph=None, use_gpu=True, de
                                                    omni=omni, dim=maski.ndim)
     dP_masks = mu.cpu().numpy()
 
-    flow_errors = np.zeros(maski.max())
+    # Per-mask mean squared error: the arithmetic of scipy.ndimage.mean (float64 bincount sums / counts),
+    # with the label counts computed once instead of once per axis.
+    nmask = int(maski.max())
+    flow_errors = np.zeros(nmask)
+    lab = maski.ravel()
+    counts = np.bincount(lab, minlength=nmask + 1)[1:]
     for i in range(dP_masks.shape[0]):
-        flow_errors += mean((dP_masks[i] - dP_net[i] / 5.) ** 2, maski,
-                            index=np.arange(1, maski.max() + 1))
+        err = ((dP_masks[i] - dP_net[i] / 5.) ** 2).ravel()
+        flow_errors += np.bincount(lab, weights=err, minlength=nmask + 1)[1:] / counts
 
     return flow_errors, dP_masks
 

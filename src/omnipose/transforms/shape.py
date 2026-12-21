@@ -128,8 +128,11 @@ def normalize_img(img, axis=-1, invert=False, omni=False):
     img = img.astype(np.float32)
     img = np.moveaxis(img, axis, 0)
     for k in range(img.shape[0]):
-        if np.percentile(img[k], 99) > np.percentile(img[k], 1) + 1e-3:
-            img[k] = normalize99(img[k], omni=omni)
+        # one partition for all four percentiles (the 1/99 test and normalize99's 0.01/99.99 limits)
+        # instead of three; the same order statistics and interpolation as separate calls
+        p1, p99, lo, hi = np.percentile(img[k], [1, 99, 0.01, 99.99])
+        if p99 > p1 + 1e-3:
+            img[k] = normalize99(img[k], contrast_limits=(lo, hi), omni=omni)
             if invert:
                 img[k] = -1 * img[k] + 1
     img = np.moveaxis(img, 0, axis)
