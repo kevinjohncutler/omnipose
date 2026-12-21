@@ -177,6 +177,17 @@ def get_arg_parser():
                                help="Weight for symmetry loss term. Set 0 to disable.")
     training_args.add_argument("--affinity_field", action="store_true",
                                help="Use summed affinity instead of distance field.")
+    training_args.add_argument("--graph_aug", action="store_true",
+                               help="Augment the affinity graph directly instead of labels + links (2D). "
+                                    "Faster and keeps self-contact boundaries under scaling.")
+    training_args.add_argument("--graph_interp", default="vote", choices=["vote", "nearest"],
+                               help="With --graph_aug: how the graph is resampled. vote: coverage vote over the four "
+                                    "source pixels around each sample point; nearest: nearest neighbor.")
+    training_args.add_argument("--graph_clean", default="blocks", choices=["blocks", "support", "none", "redecide", "fg", "graph"],
+                               help="With --graph_aug: how spurs of the warped graph are avoided. blocks: the result is built from fully "
+                                    "connected 2 x 2 blocks (no spur possible); support: the mask pipeline's support rule; none: "
+                                    "left alone; redecide, fg, graph: earlier variants, "
+                                    "kept for comparison.")
 
     # settings for CPU vs GPU
     hardware_args = parser.add_argument_group("hardware arguments")

@@ -38,6 +38,12 @@ class train_set(torch.utils.data.Dataset):
         Expected keys include ``dim``, ``nchan``, ``nclasses``, ``tyx``,
         ``scale_range``, ``omni``, ``affinity_field``, ``device``,
         ``allow_blank_masks``, ``do_rescale``, ``diam_train``, ``diam_mean``.
+        ``graph_aug`` (default False): augment the affinity graph instead of the labels
+        (2D; see ``core/affinity_warp.py``). The label route is used when it is off.
+        ``graph_interp`` ("vote" default | "nearest"): how the graph is resampled
+        (``affinity_warp.vote_sources``).
+        ``graph_clean`` ("blocks" default | "support" | "none" | "redecide" | "fg" | "graph"): what happens to the spurs
+        that are left (``affinity_warp.graph_to_flows_batch``).
     """
 
     def __init__(self, data, labels, links, timing=False, **kwargs):
@@ -70,6 +76,23 @@ class train_set(torch.utils.data.Dataset):
             self.diam_train / self.diam_mean if self.do_rescale
             else np.ones(self.nimg, np.float32)
         )
+
+        # Graph route: reach window from the smallest scale the augmentation can draw
+        self.graph_aug = bool(getattr(self, 'graph_aug', False))
+        if self.graph_aug:
+            from ..core import affinity_warp as _aw
+            if self.dim != 2:
+                raise ValueError('graph_aug is 2D only for now; use the label route (graph_aug=False) in 3D')
+            self.graph_interp = getattr(self, 'graph_interp', 'vote')
+            need = _aw.required_window(self.scale_range, float(np.max(self.rescale_factor)))
+            need += self.graph_interp == 'vote'      # the vote's source pixel can sit one pixel farther out
+            self._reach_K = min(need, _aw.K_MAX)
+            if need > _aw.K_MAX:
+                import logging
+                logging.getLogger(__name__).warning(
+                    'graph_aug: the strongest downscale (rescale factor %.2f) needs reach window %d; using %d. '
+                    'Crops below scale %.2f can lose diagonal connections.',
+                    float(np.max(self.rescale_factor)), need, _aw.K_MAX, np.sqrt(2) / _aw.K_MAX)
 
         # Shared-memory pools (set externally when using num_workers > 0)
         if not hasattr(self, 'data_pool'):
@@ -227,6 +250,11 @@ class train_set(torch.utils.data.Dataset):
                 st = cache[idx] = augment_stats(img_i, lbl_i)
             stats.append(st)
 
+        # Graph route: the reach words of each image, built once per process and kept within a byte budget.
+        reach = None
+        if self.graph_aug:
+            reach = [self._get_reach(idx, lbl_i, lnk) for idx, lbl_i, lnk in zip(inds, batch_labels_raw, links)]
+
         # Workers must not init CUDA/MPS — use CPU augmentation in workers,
         # GPU grid_sample in the main process only.
         in_worker = torch.utils.data.get_worker_info() is not None
@@ -245,14 +273,29 @@ class train_set(torch.utils.data.Dataset):
             allow_blank_masks=self.allow_blank_masks,
             device=aug_device,
             stats=stats,
+            reach=reach,
+            reach_K=getattr(self, '_reach_K', 3),
+            reach_interp=getattr(self, 'graph_interp', 'vote'),
         )
         if self.timing:
             print(f'augmentation: {time.time() - tic:.2f}s')
 
-        if isinstance(labels, torch.Tensor):
+        if isinstance(labels, torch.Tensor):      # LABEL-ROUTE (graph route: labels is a GraphSources and stays where it is)
             labels = labels.cpu().numpy()
 
         return imgi, labels, links, inds
+
+    def _get_reach(self, idx, labels, links, budget=2 ** 30):
+        """Reach words of image ``idx`` (``affinity_warp.build_reach``), cached per process. The cache is emptied when it
+        passes ``budget`` bytes; rebuilding one image costs a few milliseconds."""
+        from ..core import affinity_warp as _aw
+        cache = self.__dict__.setdefault('_reach_cache', {})
+        r = cache.get(idx)
+        if r is None:
+            if sum(v.nbytes for v in cache.values()) > budget:
+                cache.clear()
+            r = cache[idx] = _aw.build_reach(np.asarray(labels), links, K=self._reach_K)
+        return r
 
     # ------------------------------------------------------------------
     # Flow computation (called from training loop, not from workers)
@@ -267,13 +310,17 @@ class train_set(torch.utils.data.Dataset):
         Returns ``(imgi_gpu, lbl)`` — both on *device*.
         """
         with torch.no_grad():
-            out = masks_to_flows_batch(
-                masks_np, links,
-                device=device,
-                omni=self.omni,
-                dim=self.dim,
-                affinity_field=self.affinity_field,
-            )
+            if getattr(self, 'graph_aug', False):
+                from ..core.affinity_warp import graph_to_flows_batch
+                out = graph_to_flows_batch(masks_np, device, clean=getattr(self, 'graph_clean', 'blocks'))
+            else:      # LABEL-ROUTE
+                out = masks_to_flows_batch(
+                    masks_np, links,
+                    device=device,
+                    omni=self.omni,
+                    dim=self.dim,
+                    affinity_field=self.affinity_field,
+                )
             X = out[:-4]
             slices = out[-4]
             masks, bd, T, mu = [
