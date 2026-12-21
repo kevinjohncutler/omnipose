@@ -54,7 +54,7 @@ def train(self, train_data, train_labels, train_links=None,
           do_rescale=True, min_train_masks=5, netstr=None, tyx=None, timing=False, do_autocast=False,
           affinity_field=False, sym_kernels=False,
           symmetry_weight=1.0, compile=False,
-          cuda_graph=False, **kwargs):
+          cuda_graph=False, gpu_augment=False, **kwargs):
 
     """ train network with images train_data 
     
@@ -134,6 +134,11 @@ def train(self, train_data, train_labels, train_links=None,
             kernels, so it helps most where the step is short (2D, mixed precision: 1.54x on an RTX 4090)
             and little where the GPU is the bottleneck (3D). Ignored with compile or multi-GPU DataParallel.
 
+        gpu_augment: bool (default, False)
+            augment each batch on the GPU in the main process, batched (transforms.augment_gpu), right before
+            the flow labels, with the training images kept on the GPU. Dataloader workers (if any) then only
+            fetch arrays. NVIDIA GPUs only; ignored elsewhere. Same augmentation families
+            and parameter distributions as the default path, not the same random stream.
             
 
     """
@@ -615,7 +620,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                sym_kernels=False,
                symmetry_weight=1.0, compile=False,
                norm_params=None, channel_axis=None,
-               cuda_graph=False):
+               cuda_graph=False, gpu_augment=False):
     """ train function uses loss function core_loss in models.py """
 
     # Resolve num_workers: -1 means "auto" (use workers when GPU is available)
@@ -797,6 +802,15 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                 self._set_optimizer(self.learning_rate[0], momentum, weight_decay, SGD, fused=True)
             self._graphed_steps = _GraphedStep(self)
 
+    # Batched GPU augmentation in the main process (transforms.augment_gpu); workers only fetch arrays
+    self._gpu_augment = None
+    gpu_augment = bool(gpu_augment)
+    if gpu_augment:
+        why_not = 'not on an NVIDIA GPU' if self.device.type != 'cuda' else None
+        if why_not:
+            models_logger.warning(f'>>>> gpu_augment ignored: {why_not}')
+            gpu_augment = False
+
     t0 = time.time()
     toc = t0
     lsum, nsum = 0, 0
@@ -837,6 +851,8 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
               'allow_blank_masks': self.allow_blank_masks,
               'timing': timing,
              }
+    if gpu_augment:
+        kwargs['raw_fetch'] = True     # __getitem__ returns raw arrays (or only indices); see augment_gpu
 
     if num_workers > 0:
         # spawn is CUDA-safe; fork can deadlock when CUDA is initialized
@@ -902,6 +918,9 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     train_loader = torch.utils.data.DataLoader(training_set, **params)
     # with cuda_graph, the flow labels are computed by a CUDA graph too (data.train._GraphedFlows)
     self._graphed_flows = data.train._GraphedFlows(training_set) if self.cuda_graph else None
+    if gpu_augment:
+        from ..transforms.augment_gpu import BatchedAugment
+        self._gpu_augment = BatchedAugment(training_set, self.device)
 
     steps_per_epoch = len(batch_sampler)
     loader_iter = iter(train_loader)
@@ -933,6 +952,8 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                 # imgi: GPU tensor (num_workers=0) or numpy (num_workers>0 CPU aug path)
                 # masks: always numpy (needed by concatenate_labels in masks_to_flows_batch)
                 imgi, masks, links_batch, batch_inds = next(loader_iter)
+                if self._gpu_augment is not None:     # gpu_augment: augment here, on the GPU, before the flows
+                    imgi, masks = self._gpu_augment(batch_inds, imgi, masks)
                 inds += batch_inds
                 nbatch = len(imgi)
                 tic = time.time()
@@ -1089,6 +1110,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         self._graphed_steps = None     # frees the graphs' memory pools
         self._graphed_flows = None
         self.cuda_graph = False
+        self._gpu_augment = None       # frees the GPU source cache
 
     # Unwrap DataParallel so eval/save use the plain net
 
