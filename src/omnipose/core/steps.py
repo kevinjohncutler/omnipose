@@ -80,8 +80,10 @@ def _follow_flows_sparse(flow, mask, niter, device, suppress=False, interp=True)
     # Initial positions in normalized space
     pt = torch.stack([2.0 * inds[d].float() / shape[d] - 1.0 for d in range(dim)])  # (D, N)
 
-    # Match steps_batch: suppress forces nearest interpolation
-    mode = 'bilinear' if (interp and not suppress) else 'nearest'
+    # Match steps_batch: suppress forces nearest interpolation in 2D. In 3D keep bilinear: nearest
+    # sampling leaves sparse, jagged convergence clouds that face-connected grouping (masks.get_masks)
+    # splits (perfect 3D fields: JI 0.985 versus 1.000 at IoU 0.8 on dense volumes).
+    mode = 'bilinear' if (interp and (not suppress or dim > 2)) else 'nearest'
     mode = _resolve_grid_mode(mode, device, dim)
 
     if dim == 2:

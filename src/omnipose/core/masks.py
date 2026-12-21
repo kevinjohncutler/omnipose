@@ -22,7 +22,7 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                   interp=True, cluster=False, affinity_seg=False, do_3D=False,
                   min_size=None, max_size=None, hole_size=None, omni=True,
                   calc_trace=False, verbose=False, use_gpu=False, device=None, nclasses=2,
-                  dim=2, eps=None, flow_factor=6, debug=False, override=False, suppress=None, despur=False,
+                  dim=2, eps=None, flow_factor=1, debug=False, override=False, suppress=None, despur=False,
                   connectivity=None):
     """Compute masks using dynamics from dP, dist, and boundary outputs.
 
@@ -165,6 +165,13 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
             if verbose and not despur:
                 omnipose_logger.info('despur disabled')
 
+            # Above 2D, label the affinity graph directly. boundary_to_masks labels the interior left
+            # after removing boundary pixels and grows it back by sqrt(2), which assumes a one-pixel
+            # boundary reachable within a 2D diagonal: in 3D it misses the sqrt(3) corner voxels and
+            # thicker boundaries, and drops small cells whose interior is under min_size (on perfect
+            # 3D fields: JI 0.016 at IoU 0.9 versus 0.97 for the graph labels).
+            cluster = cluster or dim > 2
+
             if cluster or despur:
                 # Sparse CPU format required: numba union-find (cluster) or numba (despur)
                 affinity_graph = affinity_graph_gpu.cpu().numpy()[(Ellipsis,) + tuple(coords)]
@@ -221,9 +228,11 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                 else:
                     dP_ = dP.copy() / 5.
 
-                if dim > 2 and suppress:
+                if dim > 2 and suppress and flow_factor != 1:
+                    # Off by default: amplifying the 3D flows overshoots thin cells, splitting them and
+                    # eroding their boundaries (perfect 3D fields, flow_factor 6: JI 0.71 at IoU 0.8 on
+                    # isolated cells versus 0.97 at 1).
                     dP_ *= flow_factor
-                    print('dP_ times {} for >2d, still experimenting'.format(flow_factor))
             else:
                 dP_ = dP * iscell / 5.
 
