@@ -51,9 +51,7 @@ def show_segmentation(fig, img, maski, flowi, bdi=None, channels=None, file_name
                       seg_norm=False, bg_color=None, outline_color=[1, 0, 0], img_colors=None,
                       channel_axis=-1, figsize=(12, 3), dpi=300, hold=False,
                       interpolation="bilinear", **kwargs):
-    """Plot segmentation results."""
-    if fig is None:
-        fig, ax = figure(figsize=figsize, dpi=dpi)
+    """Plot segmentation results. ``fig`` is accepted for backward compatibility; imshow builds the 4-panel figure."""
 
     if channels is None:
         channels = [0, 0]
@@ -88,10 +86,9 @@ def show_segmentation(fig, img, maski, flowi, bdi=None, channels=None, file_name
 
     outli = outline_view(img0, maski, boundaries=outlines, color=outline_color)
 
-    ax = fig.get_axes()[0]
     fig = imshow(
         [img0, outli, overlay, flowi],
-        ax=ax,
+        backend="matplotlib",
         titles=["original image", "predicted outlines", "predicted masks", "predicted flow field"],
         interpolation=interpolation,
         hold=hold,
