@@ -20,6 +20,8 @@ this plugin and imports omnipose modules only as runtime dependencies.
 
 from __future__ import annotations
 
+import threading
+
 from .imports import *
 from ocdkit.viewer import SegmentationPlugin, WidgetSpec
 
@@ -27,13 +29,16 @@ from ocdkit.viewer import SegmentationPlugin, WidgetSpec
 # Lazy module-level singleton — instantiating the Segmenter triggers heavy
 # imports (torch, omnipose.models). We defer until first run() / warmup.
 _segmenter = None
+_segmenter_lock = threading.Lock()
 
 
 def _get_segmenter():
     global _segmenter
     if _segmenter is None:
-        from ._segmenter import Segmenter
-        _segmenter = Segmenter()
+        with _segmenter_lock:   # (warmup builds it on a thread; a request may race it)
+            if _segmenter is None:
+                from ._segmenter import Segmenter
+                _segmenter = Segmenter()
     return _segmenter
 
 
@@ -294,7 +299,12 @@ def _clear_cache() -> None:
 
 
 def _warmup(model_id: str) -> None:
-    _get_segmenter().preload_modules_async(delay=0.0)
+    # On a thread: building the Segmenter imports torch (seconds), and the host
+    # calls this during server startup, so it would hold up the first page.
+    threading.Thread(
+        target=lambda: _get_segmenter().preload_modules_async(delay=0.0),
+        name="OmniposeWarmup", daemon=True,
+    ).start()
 
 
 def _relabel_from_affinity(
