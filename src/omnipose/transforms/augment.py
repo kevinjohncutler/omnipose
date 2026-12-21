@@ -9,7 +9,12 @@ from .imports import *
 
 # scipy boundary mode → torch grid_sample padding_mode
 _SCIPY_TO_TORCH_PAD = {'constant': 'zeros', 'nearest': 'reflection', 'mirror': 'reflection'}
-_MODE_CHOICES = ['constant', 'nearest', 'mirror']
+# Padding modes training crops are drawn from, one per crop with equal odds, used by the CPU path, the per-crop GPU
+# path, and transforms/augment_gpu.py. Mirror only: cells continue across the image edge as reflections. From v1.1.0
+# (2024-01-18) to 2026-12-19 this was a random choice of 'constant', 'nearest', and 'mirror'; scipy's 'nearest'
+# repeats the edge pixel outward, which turns cells cut by the edge into long bars with labels
+# (figures/padding_modes). Before v1.1.0 it was 'reflect' only. Add 'constant' here to also pad with zeros.
+PAD_MODES = ('mirror',)
 
 
 # ── Torch random helpers (hardware-agnostic; use global torch RNG) ─────────────
@@ -666,9 +671,9 @@ def random_crop_warp(img, Y, tyx, v1, v2, nchan, rescale_factor, scale_range, ga
     offset = c_in - np.dot(M_inv, c_out)
 
     if use_torch:
-        mode = _MODE_CHOICES[torch.randint(0, 3, (1,)).item()]
+        mode = PAD_MODES[torch.randint(0, len(PAD_MODES), (1,)).item()]
     else:
-        mode = np.random.choice(['constant', 'nearest', 'mirror'])
+        mode = str(np.random.choice(PAD_MODES))
 
     # ── Warp label ────────────────────────────────────────────────────────
     if use_torch:
