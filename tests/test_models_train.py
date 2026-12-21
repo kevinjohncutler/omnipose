@@ -219,7 +219,8 @@ def test_train_step_autocast_branch(monkeypatch):
         def __exit__(self, *_args):
             return False
 
-    monkeypatch.setattr(train_mod, "autocast", lambda: DummyCtx())
+    # autocast is called with the device type (and dtype); the real one requires it
+    monkeypatch.setattr(train_mod, "autocast", lambda *args, **kwargs: DummyCtx())
 
     # add a param with no grad to hit the None-grad branch
     for p in model.net.parameters():
