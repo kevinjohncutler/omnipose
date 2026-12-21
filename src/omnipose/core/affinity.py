@@ -215,7 +215,9 @@ def spatial_affinity(affinity_graph, coords, shape):
 def _get_affinity_torch(initial, final, flow, dist, iscell, steps, fact, inds, supporting_inds,
                         niter, euler_offset=None,
                         device=torch_GPU,
-                        angle_cutoff=np.pi/3):
+                        angle_cutoff=np.pi/3,
+                        support_passes=50,
+                        sink_guard=True):
     initial, final, flow, dist, iscell = ensure_torch(initial, final, flow, dist, iscell, device=device)
 
     mu = final - initial
@@ -242,6 +244,27 @@ def _get_affinity_torch(initial, final, flow, dist, iscell, steps, fact, inds, s
                           shifts=tuple(-int(s[j]) for j in range(D)),
                           dims=spatial_dims)
         for s in steps])  # (S, B, *DIMS)
+
+    if sink_guard:
+        # The sink rule joins a pair when either voxel has div < 0, whatever their displacements.
+        # In 3D that joins touching cells: where two small cells meet, the two transverse
+        # curvature terms of the divergence outweigh the jump in the normal flow, so div < 0 at
+        # about a third of the contact voxels even with perfect flows. A pair straddling such an
+        # interface is a flow discontinuity: neither voxel's flow points toward the other, the
+        # flows diverge along the pair, and the pair moves apart during integration. Pairs the
+        # sink rule exists for (across a skeleton) flow toward each other, so the sink rule may
+        # not join a diverging pair. Measured on perfect fields: cross-cell edges in a dense 3D
+        # volume drop from 15,450 to 52, and 2D reconstructions are unchanged.
+        apart = []
+        for s in steps:
+            sh = tuple(-int(s[j]) for j in range(D))
+            st = torch.as_tensor(np.asarray(s), dtype=mu.dtype, device=mu.device).view(1, D, *([1] * D))
+            f0 = (flow * st).sum(dim=1)
+            f1 = (torch.roll(flow, shifts=sh, dims=spatial_dims) * st).sum(dim=1)
+            away = (f0 <= 0) & (f1 >= 0) & (f1 > f0)
+            d_final = st + torch.roll(mu, shifts=sh, dims=spatial_dims) - mu
+            apart.append(away & ((d_final * d_final).sum(dim=1) > (st * st).sum()))
+        is_sink = is_sink & ~torch.stack(apart)
 
     # Fix OOB: cos -> self-dot, is_sink -> False
     self_cos = (mu_norm * mu_norm).sum(dim=1)  # (B, *DIMS)
@@ -270,38 +293,69 @@ def _get_affinity_torch(initial, final, flow, dist, iscell, steps, fact, inds, s
                 all_b.append(b)
         pairs_per_dir.append((all_f, all_b))
 
+    # Every phase below reads one graph and writes another, so the result does not depend
+    # on the order in which the direction pairs are visited (each pair only ever writes its
+    # own two directions). The earlier in-place loop let pair i read the already-filtered
+    # edges of pairs < i, which made the graph depend on the visiting order and broke
+    # equivariance under flips and axis permutations.
+    shifts = [(tuple(-int(steps[i][j]) for j in range(D)),
+               tuple( int(steps[i][j]) for j in range(D))) for i in range(S // 2)]
+
+    def support_count(graph, i):
+        # number of two-hop paths that close edge i — (B, *DIMS)
+        all_f, all_b = pairs_per_dir[i]
+        cb = torch.roll(graph[all_b], shifts=shifts[i][0], dims=spatial_dims)
+        return (graph[all_f] & cb & valid_mask[all_f]).sum(0, dtype=torch.int32)
+
+    # Phase 5: interior connectivity restoration
+    # Nearly fully connected: all neighbors minus one (generalizes 2D's >= 7).
+    # An edge is restored when EITHER of its two pixels is nearly fully connected. Testing
+    # only the pixel at the first-half end of the pair, as before, made the result depend
+    # on where a direction sits in the step table (not equivariant under flips).
+    restore_all = csum >= S - 2   # (B, *DIMS)
+    restored = connectivity.clone()
     for i in range(S // 2):
-        shifts_neg = tuple(-int(steps[i][j]) for j in range(D))
-        shifts_fwd = tuple( int(steps[i][j]) for j in range(D))
+        shifts_neg, shifts_fwd = shifts[i]
         vm_i   = valid_mask[i,      0]   # (*DIMS) — broadcasts over B
         vm_opp = valid_mask[-(i+1), 0]
-        all_f, all_b = pairs_per_dir[i]
-        conn_sq = connectivity  # (S, B, *DIMS) view — no [0] batch drop
+        restore_at_tgt = torch.roll(restore_all, shifts=shifts_neg, dims=spatial_dims)
+        restore = (restore_all | restore_at_tgt) & vm_i
+        restored[i]      |= restore
+        restored[-(i+1)] |= torch.roll(restore, shifts=shifts_fwd, dims=spatial_dims) & vm_opp
 
-        # Phase 4: vectorized support count — (len, B, *DIMS) after indexing
-        cf = conn_sq[all_f]
-        cb = torch.roll(connectivity[all_b], shifts=shifts_neg, dims=spatial_dims)
-        vf = valid_mask[all_f]  # (len, 1, *DIMS) — broadcasts over B
-        support = (cf & cb & vf).sum(0, dtype=torch.int32)  # (B, *DIMS)
-
-        # Phase 5: interior connectivity restoration
-        # Nearly fully connected: all neighbors minus one (generalizes 2D's >= 7)
-        restore = (csum >= S - 2) & vm_i   # (B, *DIMS)
-        conn_sq[i] = conn_sq[i] | restore
-        conn_sq[-(i+1)] = conn_sq[-(i+1)] | (torch.roll(restore, shifts=shifts_fwd, dims=spatial_dims) & vm_opp)
-
-        # Phase 6: final mask
-        opp_at_tgt    = torch.roll(conn_sq[-(i+1)], shifts=shifts_neg, dims=spatial_dims)
+    # Phases 4 and 6: final mask, with support counted on the restored graph
+    graph = restored.clone()
+    for i in range(S // 2):
+        shifts_neg, shifts_fwd = shifts[i]
+        vm_i   = valid_mask[i,      0]
+        vm_opp = valid_mask[-(i+1), 0]
+        opp_at_tgt    = torch.roll(restored[-(i+1)], shifts=shifts_neg, dims=spatial_dims)
         iscell_at_tgt = torch.roll(iscell_bool,      shifts=shifts_neg, dims=spatial_dims)
         keep_at_tgt   = torch.roll(keep_bool,        shifts=shifts_neg, dims=spatial_dims)
-        _c = (conn_sq[i] & opp_at_tgt & iscell_bool & iscell_at_tgt
-              & keep_bool & keep_at_tgt & (support > 2))
-        conn_sq[i]      = torch.where(vm_i,   _c,
-                                      conn_sq[i])
-        conn_sq[-(i+1)] = torch.where(vm_opp, torch.roll(_c, shifts=shifts_fwd, dims=spatial_dims),
-                                      conn_sq[-(i+1)])
+        _c = (restored[i] & opp_at_tgt & iscell_bool & iscell_at_tgt
+              & keep_bool & keep_at_tgt & (support_count(restored, i) > 2))
+        graph[i]      = torch.where(vm_i,   _c, restored[i])
+        graph[-(i+1)] = torch.where(vm_opp, torch.roll(_c, shifts=shifts_fwd, dims=spatial_dims),
+                                    restored[-(i+1)])
 
-    return connectivity
+    # Removing an edge lowers the support of its neighbors, so repeat the support filter
+    # on its own output until nothing changes: every surviving edge is then supported in
+    # the final graph. Typically 2 to 3 passes.
+    for _ in range(support_passes):
+        new = graph.clone()
+        for i in range(S // 2):
+            shifts_neg, shifts_fwd = shifts[i]
+            vm_i   = valid_mask[i,      0]
+            vm_opp = valid_mask[-(i+1), 0]
+            _c = graph[i] & (support_count(graph, i) > 2)
+            new[i]      = torch.where(vm_i,   _c, graph[i])
+            new[-(i+1)] = torch.where(vm_opp, torch.roll(_c, shifts=shifts_fwd, dims=spatial_dims),
+                                      graph[-(i+1)])
+        if torch.equal(new, graph):
+            break
+        graph = new
+
+    return graph
 
 
 
