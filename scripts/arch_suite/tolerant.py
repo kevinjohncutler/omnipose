@@ -64,8 +64,62 @@ def iou_matrix(G, P, keep=None):
     return np.where(union > 0, inter / np.maximum(union, 1), 0.0)
 
 
+def surface_labels(L):
+    """Each label's surface: its pixels with a face-neighbor of another label or outside the array (the same set as
+    L == k & ~binary_erosion(L == k) with erosion's default zero border), carrying the label; 0 elsewhere."""
+    s = np.zeros(L.shape, bool)
+    for ax in range(L.ndim):
+        a = np.moveaxis(L, ax, 0); ss = np.moveaxis(s, ax, 0)
+        d = a[:-1] != a[1:]
+        ss[:-1] |= d; ss[1:] |= d
+        ss[0] = True; ss[-1] = True
+    return np.where(s & (L > 0), L, 0)
+
+
+def _near_counts(S_from, S_to, n_from, n_to):
+    """counts[i, j] = number of surface pixels of label i (in S_from) that lie on, or one face-step from, a surface
+    pixel of label j (in S_to): Euclidean distance <= 1 on the grid. Each pixel counts once per j."""
+    idx = np.nonzero(S_from)
+    lab = S_from[idx].astype(np.int64)
+    nb = []
+    for ax in [None] + [(a, s) for a in range(S_from.ndim) for s in (-1, 1)]:
+        if ax is None:
+            nb.append(S_to[idx]); continue
+        a, s = ax
+        j = list(idx); j[a] = idx[a] + s
+        ok = (j[a] >= 0) & (j[a] < S_from.shape[a])
+        v = np.zeros(len(lab), S_to.dtype)
+        v[ok] = S_to[tuple(x[ok] for x in j)]
+        nb.append(v)
+    nb = np.sort(np.stack(nb, 1), 1)
+    keep = nb > 0
+    keep[:, 1:] &= nb[:, 1:] != nb[:, :-1]            # each neighbor label once per pixel
+    rows = np.broadcast_to(lab[:, None], nb.shape)[keep]
+    return np.bincount(rows * (n_to + 1) + nb[keep], minlength=(n_from + 1) * (n_to + 1)).reshape(
+        n_from + 1, n_to + 1)[1:, 1:]
+
+
 def nsd_matrix(G, P, overlap, tol=1.0):
-    """Normalized surface Dice for every (true, pred) pair that overlaps; other pairs score 0."""
+    """Normalized surface Dice at tolerance 1 for every (true, pred) pair that overlaps; other pairs score 0.
+
+    Vectorized over all pairs: a tolerance of one pixel (Euclidean) means "on the other surface or one face-step
+    from it", so the counts come from 2 * dim + 1 shifted lookups of the surface label maps. Exactly equal to the
+    per-pair version (nsd_matrix_reference), which ran two erosions and two distance transforms per overlapping
+    pair on the CPU and took minutes per 3D volume when predictions are fragmented."""
+    if tol != 1.0:
+        return nsd_matrix_reference(G, P, overlap, tol)
+    ng, npd = overlap.shape
+    SG, SP = surface_labels(G), surface_labels(P)
+    g_near_p = _near_counts(SG, SP, ng, npd)
+    p_near_g = _near_counts(SP, SG, npd, ng).T
+    nsg = np.bincount(SG.ravel(), minlength=ng + 1)[1:ng + 1]
+    nsp = np.bincount(SP.ravel(), minlength=npd + 1)[1:npd + 1]
+    denom = np.maximum(nsg[:, None] + nsp[None, :], 1)
+    return np.where(overlap > 0, (g_near_p + p_near_g) / denom, 0.0)
+
+
+def nsd_matrix_reference(G, P, overlap, tol=1.0):
+    """Per-pair normalized surface Dice (the original implementation; kept as the reference for tests)."""
     out = np.zeros_like(overlap)
     gobj, pobj = ndi.find_objects(G), ndi.find_objects(P)
     for gi, pi in zip(*np.nonzero(overlap > 0)):
