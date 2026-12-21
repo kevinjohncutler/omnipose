@@ -53,7 +53,7 @@ def train(self, train_data, train_labels, train_links=None,
           weight_decay=0.00001, batch_size=8, num_workers=-1, nimg_per_epoch=None,
           do_rescale=True, min_train_masks=5, netstr=None, tyx=None, timing=False, do_autocast=False,
           affinity_field=False, sym_kernels=False,
-          symmetry_weight=1.0, compile=False,
+          symmetry_weight=1.0, compile=False, graph_aug=False, graph_clean="blocks", graph_interp="vote",
           cuda_graph=False, gpu_augment=False, **kwargs):
 
     """ train network with images train_data 
@@ -144,7 +144,7 @@ def train(self, train_data, train_labels, train_links=None,
         gpu_augment: bool (default, False)
             augment each batch on the GPU in the main process, batched (transforms.augment_gpu), right before
             the flow labels, with the training images kept on the GPU. Dataloader workers (if any) then only
-            fetch arrays. NVIDIA GPUs only; ignored elsewhere. Same augmentation families
+            fetch arrays. NVIDIA GPUs only; ignored elsewhere and with graph_aug. Same augmentation families
             and parameter distributions as the default path, not the same random stream.
             
 
@@ -664,7 +664,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                netstr=None, do_autocast=False, tyx=None, timing=False,
                sym_kernels=False,
                symmetry_weight=1.0, compile=False,
-               norm_params=None, channel_axis=None,
+               norm_params=None, channel_axis=None, graph_aug=False, graph_clean="blocks", graph_interp="vote",
                cuda_graph=False, gpu_augment=False):
     """ train function uses loss function core_loss in models.py """
 
@@ -851,7 +851,8 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     self._gpu_augment = None
     gpu_augment = bool(gpu_augment)
     if gpu_augment:
-        why_not = 'not on an NVIDIA GPU' if self.device.type != 'cuda' else None
+        why_not = ('not on an NVIDIA GPU' if self.device.type != 'cuda' else
+                   'graph_aug is on (label route only)' if graph_aug else None)
         if why_not:
             models_logger.warning(f'>>>> gpu_augment ignored: {why_not}')
             gpu_augment = False
@@ -907,6 +908,9 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
               'nclasses': self.nclasses,
               'device': self.device,
               'affinity_field': affinity_field,
+              'graph_aug': bool(graph_aug),      # augment the affinity graph instead of labels (core/affinity_warp.py)
+              'graph_clean': graph_clean,        # spurs of the warped graph: "blocks" | "support" | "none" | "redecide" | "fg" | "graph"
+              'graph_interp': graph_interp,      # graph resampling: "vote" | "nearest"
               'allow_blank_masks': self.allow_blank_masks,
               'timing': timing,
              }

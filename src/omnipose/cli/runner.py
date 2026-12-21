@@ -246,6 +246,9 @@ def _run_training(args) -> None:
         cuda_graph=getattr(args, "cuda_graph", False),
         gpu_augment=getattr(args, "gpu_augment", False),
         affinity_field=args.affinity_field,
+        graph_aug=getattr(args, "graph_aug", False),
+        graph_clean=getattr(args, "graph_clean", "blocks"),
+        graph_interp=getattr(args, "graph_interp", "vote"),
         sym_kernels=args.sym_kernels,
         symmetry_weight=args.symmetry_weight,
     )

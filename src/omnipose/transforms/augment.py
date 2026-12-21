@@ -86,6 +86,7 @@ _border_mask_cache: dict = {}
 _blur_kernel_cache: dict = {}
 
 from ocdkit.utils.gpu import supports_grid3d as _supports_grid3d
+from ..core import affinity_warp as _aw      # graph route (reach= arguments below); see that module
 
 
 def _build_grid_nd(M_inv, offset, s_in, tyx, device, origin=None):
@@ -287,6 +288,14 @@ def augment_stats(img, Y=None):
     }
 
 
+def _graph_diam(st, Y, scale):
+    """Mean object diameter for the illumination noise scale on the graph route, where no warped labels exist: the whole
+    image's diameter (computed once, kept in the per-image stats) times the crop's mean scale."""
+    if st.get('diam') is None:
+        st['diam'] = float(diameters(Y)) if np.any(Y) else 0.5
+    return 2 * st['diam'] * float(np.mean(scale))
+
+
 def _stat_nv(img, k, st):
     """Number of distinct values in channel ``k`` (cached in ``st``)."""
     if st['nv'][k] is None:
@@ -405,9 +414,12 @@ from .imports import mode_filter
 # Need to assume a particular axis is the temporal axis; most convenient is tyx.
 def random_rotate_and_resize(X, Y=None, scale_range=1., gamma_range=[.75, 2.5], tyx=(224, 224),
                              do_flip=True, rescale_factor=None, inds=None, nchan=1, allow_blank_masks=False,
-                             return_meta=False, device=None, stats=None):
+                             return_meta=False, device=None, stats=None, reach=None, reach_K=3, reach_interp="vote"):
 
     """ augmentation by random rotation and resizing
+
+        Graph route: with ``reach`` (one reach-word array per image, ``affinity_warp.build_reach``; 2D), the labels are not
+        warped. ``labels`` in the result is then an ``affinity_warp.GraphSources`` batch instead of a label array.
 
         X and Y are lists or arrays of length nimg, with channels x Lt x Ly x Lx (channels optional, Lt only in 3D)
 
@@ -478,6 +490,7 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., gamma_range=[.75, 2.5], 
     meta_list = [] if return_meta else None
     imgi_list = [] if use_torch else None
     lbl_list  = [] if use_torch else None
+    src_list = []      # graph route, host path: per-crop (Rp, yp, xp)
 
     def _one(n, check_blank=True):
         # Neither path writes into the source arrays, so no defensive copy.
@@ -486,7 +499,7 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., gamma_range=[.75, 2.5], 
             scale_range, gamma_range, do_flip, None if inds is None else inds[n],
             allow_blank_masks=allow_blank_masks, device=device,
             _defer_batch_aug=use_torch, stats=None if stats is None else stats[n],
-            _check_blank=check_blank,
+            _check_blank=check_blank, reach=None if reach is None else reach[n], reach_K=reach_K, reach_interp=reach_interp,
         )
 
     if return_meta:
@@ -496,6 +509,7 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., gamma_range=[.75, 2.5], 
                 scale_range, gamma_range, do_flip, None if inds is None else inds[n],
                 allow_blank_masks=allow_blank_masks,
                 return_meta=True, device=device, stats=None if stats is None else stats[n],
+                reach=None if reach is None else reach[n], reach_K=reach_K, reach_interp=reach_interp,
             )
             meta_list.append(meta)
             if use_torch:
@@ -503,7 +517,8 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., gamma_range=[.75, 2.5], 
                 lbl_list.append(lbl_n)
             else:
                 imgi[n] = imgi_n
-                lbl[n]  = lbl_n
+                if reach is None: lbl[n] = lbl_n        # LABEL-ROUTE
+                else: src_list.append(lbl_n)
     else:
         # A blank crop is redrawn, which consumes random numbers, so normally every
         # crop's blank test must finish (a host sync) before the next crop's draws.
@@ -540,11 +555,15 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., gamma_range=[.75, 2.5], 
                 lbl_list.append(lbl_n[:2])
             else:
                 imgi[n] = imgi_n
-                lbl[n]  = lbl_n
+                if reach is None: lbl[n] = lbl_n        # LABEL-ROUTE
+                else: src_list.append(lbl_n)
 
     if use_torch:
         imgi_t = torch.stack(imgi_list)   # (N, C, H, W)
-        if lbl_list and isinstance(lbl_list[0], tuple):
+        if reach is not None:
+            # graph route: per-crop sources, nothing to filter. (The deferred path wraps each as (sources, done, blank).)
+            lbl_t = _aw.GraphSources.stack([t[0] if isinstance(t[1], bool) else t for t in lbl_list], reach_K)
+        elif lbl_list and isinstance(lbl_list[0], tuple):      # LABEL-ROUTE (this branch and the else below)
             # Deferred path: run the mode filter once for every crop not yet filtered.
             done = [f for _, f in lbl_list]
             lbl_t = torch.stack([t for t, _ in lbl_list])    # (N, H, W)
@@ -585,6 +604,8 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., gamma_range=[.75, 2.5], 
 
         imgi = imgi_t
         lbl  = lbl_t
+    elif reach is not None:
+        lbl = _aw.GraphSources.stack(src_list, reach_K)
 
     return Result(images=imgi, labels=lbl, scale=np.mean(scale),
                   meta=meta_list)
@@ -592,10 +613,13 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., gamma_range=[.75, 2.5], 
 
 def random_crop_warp(img, Y, tyx, v1, v2, nchan, rescale_factor, scale_range, gamma_range, do_flip, ind,
                      do_labels=True, depth=0, augment=True, allow_blank_masks=False, return_meta=False,
-                     device=None, _defer_batch_aug=False, stats=None, _check_blank=True):
+                     device=None, _defer_batch_aug=False, stats=None, _check_blank=True, reach=None, reach_K=3, reach_interp="vote"):
     """
     Sub-function of `random_rotate_and_resize()` that recursively crops until a minimum number of
     cell pixels are found, then applies augmentations.
+
+    Graph route: with ``reach`` (this image's reach words, ``affinity_warp.build_reach``) the labels are not warped. The crop's
+    graph sources ``(Rp, yp, xp)`` are returned in the label slot, read with the same grid, padding mode, and flips.
 
     When ``device`` is a GPU torch.device, all heavy compute (affine warp, mode filter,
     intensity ops, flips) runs on the GPU for both 2D and 3D data.  All numpy.random draws
@@ -681,14 +705,20 @@ def random_crop_warp(img, Y, tyx, v1, v2, nchan, rescale_factor, scale_range, ga
         win, origin, s_win = _crop_window(M_inv, offset, s, tyx, mode)
         grid = _build_grid_nd(M_inv, offset, s_win, tyx, device, origin=origin)
         padding_mode = _SCIPY_TO_TORCH_PAD[mode]
-        lbl_t = _labels_to_dev(labels[win], device).unsqueeze(0).unsqueeze(0)
-        # Use nearest for label warp; fall back to bilinear+round if nearest is unsupported.
-        lbl_interp = 'nearest' if (dim <= 2 or _supports_grid3d(device, mode='nearest')) else 'bilinear'
-        lbl_t = _F.grid_sample(lbl_t, grid, mode=lbl_interp,
-                               padding_mode=padding_mode, align_corners=True)
-        lbl_t = lbl_t.squeeze(0).squeeze(0)                    # (*tyx) float
-        if lbl_interp == 'bilinear':
-            lbl_t = lbl_t.round()  # restore integer label values
+        src_t = None
+        if reach is not None:
+            # graph route: which source pixel each output pixel samples, and that pixel's reach word
+            src_t = _aw.crop_sources_torch(_to_dev(reach[(slice(None),) + win], device), grid, padding_mode, K=reach_K, interp=reach_interp)
+            lbl_t = _aw.blank_proxy(src_t)                         # stands in for the labels in the blank test only
+        else:   # LABEL-ROUTE
+            lbl_t = _labels_to_dev(labels[win], device).unsqueeze(0).unsqueeze(0)
+            # Use nearest for label warp; fall back to bilinear+round if nearest is unsupported.
+            lbl_interp = 'nearest' if (dim <= 2 or _supports_grid3d(device, mode='nearest')) else 'bilinear'
+            lbl_t = _F.grid_sample(lbl_t, grid, mode=lbl_interp,
+                                   padding_mode=padding_mode, align_corners=True)
+            lbl_t = lbl_t.squeeze(0).squeeze(0)                    # (*tyx) float
+            if lbl_interp == 'bilinear':
+                lbl_t = lbl_t.round()  # restore integer label values
         # Blank-mask check via GPU scalar compare (avoids full H×W CPU transfer).
         # With _check_blank=False the caller tests many crops with one sync.
         blank_t = None
@@ -700,13 +730,13 @@ def random_crop_warp(img, Y, tyx, v1, v2, nchan, rescale_factor, scale_range, ga
                 gamma_range, do_flip, ind, do_labels, depth=depth + 1,
                 augment=augment, allow_blank_masks=allow_blank_masks,
                 return_meta=return_meta, device=device, _defer_batch_aug=_defer_batch_aug,
-                stats=st,
+                stats=st, reach=reach, reach_K=reach_K, reach_interp=reach_interp,
             )
         # When called from random_rotate_and_resize the mode filter runs once for the
         # whole batch at the end (it commutes with the flips below); it is applied
         # here only if something needs the filtered labels first.
-        lbl_filtered = [not _defer_batch_aug]
-        if lbl_filtered[0]:
+        lbl_filtered = [(not _defer_batch_aug) or src_t is not None]
+        if lbl_filtered[0] and src_t is None:      # LABEL-ROUTE: the graph route has no mode filter
             lbl_t = _mode_filter_gpu(lbl_t)
         # numpy lbl is only needed for diameters() in OpenSimplex illumination; compute lazily.
         _lbl_np = [None]
@@ -722,7 +752,12 @@ def random_crop_warp(img, Y, tyx, v1, v2, nchan, rescale_factor, scale_range, ga
 
     else:
         grid = None
-        lbl = do_warp(labels, M_inv, tyx, offset=offset, order=0, mode=mode)
+        src_np = None
+        if reach is not None:      # graph route, host path
+            src_np = _aw.crop_sources_numpy(reach, M_inv, tyx, offset, mode, K=reach_K, interp=reach_interp)
+            lbl = _aw.blank_proxy(src_np)                          # stands in for the labels in the blank test only
+        else:   # LABEL-ROUTE
+            lbl = do_warp(labels, M_inv, tyx, offset=offset, order=0, mode=mode)
         # ── Blank-mask retry ─────────────────────────────────────────────
         if len(fastremap.unique(lbl)) < 2 and not allow_blank_masks:
             return random_crop_warp(
@@ -730,9 +765,10 @@ def random_crop_warp(img, Y, tyx, v1, v2, nchan, rescale_factor, scale_range, ga
                 gamma_range, do_flip, ind, do_labels, depth=depth + 1,
                 augment=augment, allow_blank_masks=allow_blank_masks,
                 return_meta=return_meta, device=device, _defer_batch_aug=_defer_batch_aug,
-                stats=st,
+                stats=st, reach=reach, reach_K=reach_K, reach_interp=reach_interp,
             )
-        lbl = mode_filter(lbl)
+        if src_np is None:      # LABEL-ROUTE: the graph route has no mode filter
+            lbl = mode_filter(lbl)
 
     # ── Warp + augment each channel ────────────────────────────────────────
     if use_torch:
@@ -812,8 +848,11 @@ def random_crop_warp(img, Y, tyx, v1, v2, nchan, rescale_factor, scale_range, ga
                     else:
                         simplex_seed = _trandint(0, 2 ** 31)
                         simplex = OpenSimplex(seed=simplex_seed)
-                        lbl_np = _get_lbl_np()
-                        mean_obj_diam = 2 * diameters(lbl_np) if np.any(lbl_np) else 1.0
+                        if reach is not None:      # no warped labels: the image's own diameter, scaled like the crop
+                            mean_obj_diam = _graph_diam(st, Y, scale)
+                        else:   # LABEL-ROUTE
+                            lbl_np = _get_lbl_np()
+                            mean_obj_diam = 2 * diameters(lbl_np) if np.any(lbl_np) else 1.0
                         freq_jitter = _ttriangular(1, 1.0, 10.0)
                         fs = mean_obj_diam * freq_jitter
                         coords = [np.arange(0, _s, dtype=np.float32) / fs for _s in tyx[::-1]]
@@ -920,7 +959,8 @@ def random_crop_warp(img, Y, tyx, v1, v2, nchan, rescale_factor, scale_range, ga
                     else:
                         simplex_seed = np.random.randint(0, 2 ** 31)
                         simplex = OpenSimplex(seed=simplex_seed)
-                        mean_obj_diam = 2 * diameters(lbl) if np.any(lbl) else 1.0
+                        if reach is not None: mean_obj_diam = _graph_diam(st, Y, scale)
+                        else: mean_obj_diam = 2 * diameters(lbl) if np.any(lbl) else 1.0      # LABEL-ROUTE
                         freq_jitter = np.random.triangular(left=1, mode=1.0, right=10.0)
                         fs = mean_obj_diam * freq_jitter
                         coords = [np.arange(0, _s, dtype=np.float32) / fs for _s in tyx[::-1]]
@@ -964,12 +1004,20 @@ def random_crop_warp(img, Y, tyx, v1, v2, nchan, rescale_factor, scale_range, ga
             if flip:
                 if use_torch:
                     imgi_t = torch.flip(imgi_t, dims=[-d])
-                    if Y is not None:
+                    if src_t is not None:
+                        src_t = _aw.flip_sources(src_t, d)
+                    elif Y is not None:      # LABEL-ROUTE
                         lbl_t = torch.flip(lbl_t, dims=[-d])
                 else:
                     imgi = np.flip(imgi, axis=-d)
-                    if Y is not None:
+                    if src_np is not None:
+                        src_np = _aw.flip_sources(src_np, d)
+                    elif Y is not None:      # LABEL-ROUTE
                         lbl = np.flip(lbl, axis=-d)
+
+    if reach is not None:      # graph route: the sources go where the labels went
+        if use_torch: lbl_t = src_t
+        else: lbl = src_np
 
     if return_meta:
         meta = {"shape_in": s, "offset": offset, "M_inv": M_inv}
