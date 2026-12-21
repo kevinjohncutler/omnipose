@@ -22,6 +22,16 @@ def confirm_prompt(question: str) -> bool:
     return reply in ("", "y")
 
 
+def parse_gpus(value):
+    """--gpus: None, a count ("2"), or comma-separated device ids ("0,1")."""
+    if value is None or str(value).strip() == "":
+        return None
+    value = str(value).strip()
+    if "," in value:
+        return [int(v) for v in value.split(",") if v.strip()]
+    return int(value)
+
+
 def _resolve_channels(args):
     if args.nchan == 2 and not args.all_channels:
         return [args.chan, args.chan2]
@@ -245,6 +255,7 @@ def _run_training(args) -> None:
         do_autocast=args.amp,
         cuda_graph=getattr(args, "cuda_graph", False),
         gpu_augment=getattr(args, "gpu_augment", False),
+        gpus=parse_gpus(getattr(args, "gpus", None)),
         affinity_field=args.affinity_field,
         graph_aug=getattr(args, "graph_aug", False),
         graph_clean=getattr(args, "graph_clean", "blocks"),

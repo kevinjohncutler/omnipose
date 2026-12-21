@@ -395,6 +395,9 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--amp", action="store_true")
     ap.add_argument("--cuda_graph", action="store_true", help="training step as a CUDA graph (NVIDIA)")
+    ap.add_argument("--gpus", default=None,
+                    help="multi-GPU training (DistributedDataParallel): a count (2) or device ids (0,1); "
+                         "--batch_size is per GPU")
     ap.add_argument("--gpu_augment", action="store_true",
                     help="batched GPU augmentation in the main process (transforms.augment_gpu; NVIDIA)")
     ap.add_argument("--symmetry_weight", type=float, default=None, help="default: per dataset")
@@ -437,6 +440,8 @@ def main():
     extras = [f"{k}{getattr(a, k)}".replace(",", "x") for k in ("lr", "symmetry_weight", "tyx") if k in explicit]
     if a.num_workers:
         extras.append(f"nw{a.num_workers}")
+    if a.gpus:
+        extras.append(f"g{a.gpus}".replace(",", "x"))
     if a.nclasses is not None:
         extras.append(f"nc{a.nclasses}")
     if a.radam:
@@ -550,6 +555,7 @@ def main():
             state["epoch_t"].append(time.time())   # so the eval pause is not counted as an epoch
 
         model._epoch_callback = cb
+        from omnipose.cli.runner import parse_gpus
         if torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()
         t_start = time.time()
@@ -557,7 +563,7 @@ def main():
                     save_path=None, learning_rate=a.lr, n_epochs=a.epochs, batch_size=a.batch_size,
                     num_workers=a.num_workers or 0, min_train_masks=0, SGD=not a.radam, do_rescale=False, tyx=tyx,
                     do_autocast=a.amp, symmetry_weight=a.symmetry_weight,
-                    cuda_graph=a.cuda_graph, gpu_augment=a.gpu_augment)
+                    cuda_graph=a.cuda_graph, gpu_augment=a.gpu_augment, gpus=parse_gpus(a.gpus))
         total = time.time() - t_start
         if torch.cuda.is_available():
             state["train_peak"] = max(state["train_peak"], torch.cuda.max_memory_allocated())
