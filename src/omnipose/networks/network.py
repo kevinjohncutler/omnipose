@@ -127,7 +127,9 @@ class convup(nn.Module):
         self.conv.add_module('conv_0', batchconv(in_channels, out_channels, sz, dim, dilation)) # kernel_size, dim, dilation, relu
         self.conv.add_module('conv_1', batchconvstyle(out_channels, out_channels, style_channels, sz, dim, dilation, concatenation=concatenation))
         
-    def forward(self, x, y, style):
+    def forward(self, x, y, style, mkldnn=False):
+        # mkldnn is accepted (and ignored) because upsample.forward passes it to
+        # every block; without it residual_on=False raised TypeError.
         # print('convup')
         # print(x.shape)
         # print(y.shape)
