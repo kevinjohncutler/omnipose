@@ -54,7 +54,7 @@ def train(self, train_data, train_labels, train_links=None,
           do_rescale=True, min_train_masks=5, netstr=None, tyx=None, timing=False, do_autocast=None,
           affinity_field=False, sym_kernels=False,
           symmetry_weight=0.0, compile=False, graph_aug=False, graph_clean="blocks", graph_interp="vote",
-          cuda_graph=False, gpu_augment=False, **kwargs):
+          cuda_graph=False, gpu_augment=False, channels_last=None, **kwargs):
 
     """ train network with images train_data 
     
@@ -153,6 +153,14 @@ def train(self, train_data, train_labels, train_links=None,
             Jaccard index at IoU 0.8 of 0.430 against 0.402) at 2.6x less time per epoch, and with
             channels-last a step is 5.7x faster than stock eager fp32 on an RTX 4090. Pass False for fp32.
 
+        channels_last: None or bool (default, None)
+            train with the network's activations and filters in channels-last order (NHWC in 2D, NDHWC in
+            3D), the order cuDNN's tensor-core convolutions read and write, so no layout transposes run
+            around each convolution. None picks the faster order measured for the precision and dimension
+            (_CHANNELS_LAST_AUTO: channels-last for 2D and 3D autocast on NVIDIA GPUs, channels-first for fp32,
+            where the exact and TF32 kernels are faster channels-first). The network is switched back to
+            channels-first when training ends, so evaluation and saved weights are unchanged.
+
 
     """
     
@@ -239,10 +247,19 @@ def _train_step(self, x, lbl, symmetry_weight=0):
     With ``cuda_graph`` on (``train(..., cuda_graph=True)``, CUDA only), forward, loss, and backward run
     as a CUDA graph captured once per input shape, which removes the CPU cost of launching hundreds of
     small kernels; the update stays eager. See _GraphedStep."""
+    if getattr(self, 'channels_last', False):
+        x = _to_channels_last(x)
     graphed = getattr(self, '_graphed_steps', None) if getattr(self, 'cuda_graph', False) else None
     if graphed is not None:
         return graphed(x, lbl, symmetry_weight)
     return _eager_step(self, x, lbl, symmetry_weight)
+
+
+# Measured on an RTX 5060 Ti: which order trains faster, by precision and dimension.
+# Autocast (fp16/bf16) runs cuDNN's tensor-core kernels, which are NHWC kernels: with channels-first tensors cuDNN
+# wraps each of them in two layout transposes. In fp32 (exact or TF32) the channels-first kernels (cuDNN's and
+# torchnd's Triton forward) are faster, so channels-last loses there.
+_CHANNELS_LAST_AUTO = {('amp', 2): True, ('amp', 3): True, ('fp32', 2): False, ('fp32', 3): False}
 
 
 def _use_autocast(self, requested):
@@ -253,6 +270,32 @@ def _use_autocast(self, requested):
     if use:
         models_logger.info('>>>> 3D on an NVIDIA GPU: training with mixed precision (do_autocast=False for fp32)')
     return use
+
+
+def _channels_last_format(dim):
+    return torch.channels_last if dim == 2 else torch.channels_last_3d
+
+
+def _use_channels_last(self, requested):
+    """Resolve train(channels_last=...): None picks the measured faster order; only 2D and 3D on CUDA."""
+    if self.dim not in (2, 3) or self.device.type != 'cuda':
+        if requested:
+            models_logger.warning('>>>> channels_last ignored: needs 2D or 3D on an NVIDIA GPU')
+        return False
+    if requested is not None:
+        return bool(requested)
+    return _CHANNELS_LAST_AUTO.get(('amp' if self.autocast else 'fp32', self.dim), False)
+
+
+def _to_channels_last(x):
+    """x with explicit channels-last strides. With one channel both orders are dense and .contiguous(memory_format=...)
+    keeps the channel-first strides, which would make the first convolution pick channel-first output."""
+    if x.dim() not in (4, 5):
+        return x
+    fmt = _channels_last_format(x.dim() - 2)
+    if x.is_contiguous(memory_format=fmt) and (not x.is_contiguous() or x.stride(1) == 1):
+        return x
+    return torch.empty_like(x, memory_format=fmt).copy_(x)
 
 
 def _eager_step(self, x, lbl, symmetry_weight, graph_warmup=False):
@@ -683,7 +726,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                sym_kernels=False,
                symmetry_weight=0.0, compile=False,
                norm_params=None, channel_axis=None, graph_aug=False, graph_clean="blocks", graph_interp="vote",
-               cuda_graph=False, gpu_augment=False):
+               cuda_graph=False, gpu_augment=False, channels_last=None):
     """ train function uses loss function core_loss in models.py """
 
     # Resolve num_workers: -1 means "auto" (use workers when GPU is available)
@@ -729,6 +772,11 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         self.learning_rate = LR
 
     self.batch_size = batch_size
+    # channels-last before the optimizer exists, so its state (momentum buffers) takes the same order
+    self.channels_last = _use_channels_last(self, channels_last)
+    if self.channels_last:
+        self.net.to(memory_format=_channels_last_format(self.dim))
+        models_logger.info('>>>> channels-last training (NHWC / NDHWC activations and filters)')
     self._set_optimizer(self.learning_rate[0], momentum, weight_decay, SGD)
     self._set_criterion()
 
@@ -1211,6 +1259,9 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         self._graphed_flows = None
         self.cuda_graph = False
         self._gpu_augment = None       # frees the GPU source cache
+        if getattr(self, 'channels_last', False):
+            self.net.to(memory_format=torch.contiguous_format)    # eval and saved weights: channels-first
+            self.channels_last = False
 
     # Unwrap DataParallel so eval/save use the plain net
 
