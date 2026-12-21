@@ -618,3 +618,16 @@ def test_train_net_invalid_inputs():
             tyx=[8, 8],
             timing=False,
         )
+
+
+def test_autocast_default_is_mixed_precision_for_3d_cuda_only():
+    import types
+    import torch
+    from omnipose.models.train import _use_autocast
+    m = lambda dim, dev: types.SimpleNamespace(dim=dim, device=torch.device(dev))
+    assert _use_autocast(m(3, 'cuda'), None) is True
+    assert _use_autocast(m(2, 'cuda'), None) is False
+    assert _use_autocast(m(3, 'cpu'), None) is False
+    assert _use_autocast(m(3, 'mps'), None) is False
+    assert _use_autocast(m(3, 'cuda'), False) is False
+    assert _use_autocast(m(2, 'cpu'), True) is True
