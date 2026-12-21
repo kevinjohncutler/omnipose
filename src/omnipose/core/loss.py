@@ -1,6 +1,42 @@
+import os
+
 import torch
 import torch.fft as fft
+import torch.nn.functional as F
 from .fields import divergence_torch
+
+# Experimental background weighting (off by default). OMNI_BG_WEIGHT selects a rule for the per-pixel
+# loss weight in background, and when set EVERY per-pixel term uses the weight map (by default the norm,
+# Euler, and divergence terms are plain means over all pixels, background included):
+#   ratio:<r>     rescale background weight per batch so total background weight = r x total cell weight
+#                 (the default (1 + cell) / 2 weight gives about 1.8 on 2D phase crops and 15 on 3D crops)
+#   decay:<lam>   background weight exp(-d / lam), d = pixel distance to the nearest cell (chessboard),
+#                 so far background counts for almost nothing; cells keep weight 1
+_BG_WEIGHT = os.environ.get("OMNI_BG_WEIGHT", "")
+
+
+def _background_weight(cellmask, w, rule):
+    kind, _, val = rule.partition(":")
+    val = float(val)
+    fg = cellmask
+    if kind == "ratio":
+        sf, sb = w[fg].sum(), w[~fg].sum()
+        if sf > 0 and sb > 0:
+            w = torch.where(fg, w, w * (val * sf / sb))
+        return w
+    if kind == "decay":
+        dim = fg.ndim - 1
+        pool = F.max_pool2d if dim == 2 else F.max_pool3d
+        reach = fg.float().unsqueeze(1)
+        d = torch.zeros_like(w)
+        steps = int(5 * val) + 1
+        for k in range(1, steps + 1):           # d = first dilation step that reaches the pixel
+            reach_next = pool(reach, 3, 1, 1)
+            d = torch.where((reach_next[:, 0] > 0) & (reach[:, 0] == 0), torch.full_like(d, float(k)), d)
+            reach = reach_next
+        d = torch.where(reach[:, 0] > 0, d, torch.full_like(d, float(steps + 1)))
+        return torch.where(fg, torch.ones_like(w), torch.exp(-d / val))
+    raise ValueError(f"unknown OMNI_BG_WEIGHT rule {rule!r}")
 
 
 def scale_to_tenths(x, max_gain=10):
@@ -27,6 +63,8 @@ def loss(self, lbl, y, ext_loss=None):
         dist = lbl[:, 3]
         boundary = lbl[:, 2]
         w = lbl[:, 4].detach()
+        if _BG_WEIGHT:
+            w = _background_weight(cellmask, w, _BG_WEIGHT).detach()
         wt = torch.stack([w] * self.dim, dim=1).detach()
 
         flow = y[:, :self.dim]
@@ -48,6 +86,7 @@ def loss(self, lbl, y, ext_loss=None):
         _, lossE, _ = self.AffinityLoss(flow, dt, veci, dist,
                                         mode='all',
                                         seed=0,
+                                        **({'weight': w} if _BG_WEIGHT else {}),
                                         )
         div = divergence_torch(veci)
         div_flow = divergence_torch(flow)
@@ -55,7 +94,14 @@ def loss(self, lbl, y, ext_loss=None):
         bd_loss = self.DerivativeLoss(dt.unsqueeze(1), dist.unsqueeze(1), w.unsqueeze(1), cellmask.unsqueeze(1))
         SSL, norm_loss = self.SSNLoss(flow, veci, dist, w, boundary)
 
-        lossDC = self.MSELoss(div, div_flow)
+        if _BG_WEIGHT:
+            # the shipped norm and divergence terms are unweighted means over all pixels; weight them too
+            mag_pred = ((flow ** 2).sum(dim=1) + 1e-12).sqrt()
+            mag_gt = ((veci ** 2).sum(dim=1) + 1e-12).sqrt()
+            norm_loss = self.MSELoss(mag_pred, mag_gt, w)
+            lossDC = self.MSELoss(div, div_flow, w)
+        else:
+            lossDC = self.MSELoss(div, div_flow)
 
         flow_mse = self.WeightedMSE(flow, veci, wt)
 
