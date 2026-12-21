@@ -21,8 +21,12 @@ def test_main_calls_cli_or_gui(monkeypatch):
     def fake_cli(args):
         calls.append(("cli", list(args)))
 
-    monkeypatch.setattr(main_mod, "gui_main", fake_gui)
-    monkeypatch.setattr(main_mod, "cli_main", fake_cli)
+    # (main imports each entry point when it is chosen, so patch them where they live)
+    import omnipose.cli.runner
+    import omnipose.gui
+
+    monkeypatch.setattr(omnipose.gui, "main", fake_gui)
+    monkeypatch.setattr(omnipose.cli.runner, "main", fake_cli)
 
     main_mod.main(["--dir", "data"])
     main_mod.main(["--server", "--port", "8000"])
