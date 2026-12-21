@@ -266,14 +266,22 @@ def _train_step(self, x, lbl, symmetry_weight=1):
         for flips in sample_op():
             perm = tuple(range(self.dim))
             batch_sym = apply_spatial_transform(batch, perm, flips)
-            y_sym = self.net(batch_sym)[0]
-            y_sym = align_prediction(y_sym, perm, flips)
-            # keep both branches “honest” by letting gradients flow through each, no detach on y_main
-            sym_losses.append(self.MSELoss(y_sym.detach(), y_main))
+            # y_sym is only ever used as a detached target, so its autograd graph
+            # was pure overhead: each symmetry forward kept a full set of
+            # activations alive (in 3D that roughly tripled peak VRAM). Gradients
+            # still flow through y_main, and BatchNorm statistics still update
+            # under no_grad in training mode, so the optimization is unchanged.
+            with torch.no_grad():
+                y_sym = self.net(batch_sym)[0]
+                y_sym = align_prediction(y_sym, perm, flips)
+            sym_losses.append(self.MSELoss(y_sym, y_main))
         sym_loss = torch.stack(sym_losses).mean()
         return y_main, sym_loss
 
-    amp_ctx = autocast if self.autocast else nullcontext
+    # torch.amp.autocast needs the device type; called bare it raised TypeError,
+    # so mixed-precision training never ran.
+    amp_ctx = ((lambda: autocast(self.device.type, dtype=torch.float16))
+               if self.autocast else nullcontext)
     scaler = self.scaler if self.autocast else None
 
     def backward_and_step(total_loss):
@@ -286,9 +294,13 @@ def _train_step(self, x, lbl, symmetry_weight=1):
 
         torch.nn.utils.clip_grad_norm_(self.net.parameters(), max_norm=1.0)
 
-        # Check for non-finite gradients after clipping
-        for p in self.net.parameters():
-            if p.grad is not None and not torch.isfinite(p.grad).all():
+        # Check for non-finite gradients after clipping. The per-tensor results are
+        # combined on the device so this costs one host sync instead of one per
+        # parameter tensor. Under mixed precision an occasional overflow is expected
+        # and GradScaler.step skips that update itself, so only raise in full precision.
+        if scaler is None:
+            finite = [torch.isfinite(p.grad).all() for p in self.net.parameters() if p.grad is not None]
+            if finite and not torch.stack(finite).all():
                 raise RuntimeError("Non-finite gradient detected during training step")
 
         if scaler:
@@ -305,7 +317,11 @@ def _train_step(self, x, lbl, symmetry_weight=1):
     with amp_ctx():
         y, sym_loss = forward_with_symmetry(X)
         del X
-        loss, raw_loss, raw_losses = core_loss(self, lbl, y, ext_loss=sym_loss)
+    if self.autocast:
+        # network in half precision, loss terms (flow integration, derivatives)
+        # in full precision
+        y, sym_loss = y.float(), sym_loss.float()
+    loss, raw_loss, raw_losses = core_loss(self, lbl, y, ext_loss=sym_loss)
 
     if not torch.isfinite(loss):
         core_logger.error("Non-finite loss detected during training step")
@@ -613,7 +629,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     core_logger.info(f'>>>> nimg_per_epoch = {nimg_per_epoch}')
             
     if self.autocast:
-        self.scaler = GradScaler()
+        self.scaler = GradScaler(self.device.type)
     
     # DataLoader returns raw augmented arrays; flows are always computed on GPU in the training loop.
     kwargs = {'do_rescale': do_rescale,
