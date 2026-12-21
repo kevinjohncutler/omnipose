@@ -88,6 +88,9 @@ def get_arg_parser():
                                 help="mask threshold, default is 0, decrease to find more and larger masks")
     algorithm_args.add_argument("--niter", default=None, type=float,
                                 help="Number of Euler iterations, enter value to override Omnipose diameter estimation (under/over-segment)")
+    algorithm_args.add_argument("--connectivity", default=None, type=int,
+                                help="which converged pixels join into one mask: 1 = edge (2D) or face (3D) neighbors only, "
+                                     "the number of dimensions = diagonal neighbors too (default)")
     algorithm_args.add_argument("--anisotropy", required=False, default=1.0, type=float,
                                 help="anisotropy of volume in 3D")
     algorithm_args.add_argument("--diam_threshold", required=False, default=12.0, type=float,
