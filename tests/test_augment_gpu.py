@@ -84,6 +84,24 @@ def test_determinism_and_cache_equivalence():
     assert not torch.equal(a.images, c2.images)
 
 
+@pytest.mark.parametrize("big_label", [False, True])
+def test_int16_label_cache_is_exact(big_label):
+    """Labels are cached as int16, widened to int32 the first time a label exceeds 32767; both give the same crops
+    as the uncached path (budget 0, labels uploaded per batch as int32)."""
+    X, Y = _dataset(2)
+    if big_label:
+        Y[3] = np.where(Y[3] > 0, Y[3] + 40000, 0).astype(np.int32)
+    inds = list(range(len(X)))
+    ref = _run(X, Y, (96, 96), seed=5, cache=ag.GpuSourceCache(DEV, budget_bytes=0), inds=inds)
+    cache = ag.GpuSourceCache(DEV)
+    got = _run(X, Y, (96, 96), seed=5, cache=cache, inds=inds)
+    assert len(cache.entries) == len(X)
+    assert cache.lbl.dtype == (torch.int32 if big_label else torch.int16)
+    assert torch.equal(ref.images, got.images) and torch.equal(ref.labels, got.labels)
+    again = _run(None, None, (96, 96), seed=5, cache=cache, inds=inds)     # everything served from the cache
+    assert torch.equal(ref.labels, again.labels)
+
+
 def test_parameter_statistics():
     n, sr = 20000, 1.5
     S = torch.full((n, 2), 300.0, device=DEV)
