@@ -347,7 +347,24 @@ def test_run_training_batches(monkeypatch):
     assert args.batch_size == 2
 
 
-def test_main_calls_training(monkeypatch):
+@pytest.fixture
+def restore_torch_globals():
+    """runner.main(--seed/--deterministic) sets process-wide torch flags (deterministic algorithms,
+    anomaly detection, cuDNN off); put them back so later tests in the session (CUDA graph capture,
+    which fails under anomaly detection) see the defaults."""
+    import torch
+    saved = (torch.are_deterministic_algorithms_enabled(),
+             torch.is_deterministic_algorithms_warn_only_enabled(),
+             torch.is_anomaly_enabled(),
+             torch.backends.cudnn.enabled, torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark)
+    yield
+    torch.use_deterministic_algorithms(saved[0], warn_only=saved[1])
+    torch.autograd.set_detect_anomaly(saved[2])
+    (torch.backends.cudnn.enabled, torch.backends.cudnn.deterministic,
+     torch.backends.cudnn.benchmark) = saved[3:]
+
+
+def test_main_calls_training(monkeypatch, restore_torch_globals):
     called = {}
 
     def _train(args):
