@@ -52,10 +52,10 @@ dependencies = [
 # Optional groups installable via ``pip install omnipose[gui]`` etc.
 [project.optional-dependencies]
 gui = [
+    # the viewer's own server and desktop window dependencies (fastapi, uvicorn,
+    # python-multipart, pywebview, and pywin32 on Windows), kept in one place
+    "ocdkit[viewer,desktop]>=0.0.9",
     "imageio",
-    "pywebview",
-    "fastapi",
-    "uvicorn",
 ]
 # distributed group is currently empty; "all" = gui (+ distributed when it grows)
 all = ["omnipose[gui]"]
