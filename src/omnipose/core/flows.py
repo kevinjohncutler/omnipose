@@ -394,6 +394,7 @@ def concatenate_labels(masks: np.ndarray, links: list, nsample: int,
     label_shift = 0  # shift labels of each tile outside the range of the last
     for i, (mask, lnks) in enumerate(zip(masks, links)):
         mask_temp = np.ravel(mask)
+        crop_max = mask_temp.max()  # before shifting: the offset grows by each crop's own label range
         sel = np.nonzero(mask_temp)
         mask_temp[sel] = mask_temp[sel] + label_shift
         final_flat[(i*stride): (i+1)*stride] = mask_temp
@@ -403,7 +404,9 @@ def concatenate_labels(masks: np.ndarray, links: list, nsample: int,
             if len(lnks):
                 for l in lnks:
                     clinks.add((l[0]+label_shift, l[1]+label_shift))
-        label_shift += mask_temp.max() + 1
+        # was `label_shift += mask_temp.max() + 1` on the SHIFTED crop, which doubled the offset every crop (max label about
+        # 2^nsample x a crop's; the dense (max_label+1)^2 link matrix then ran out of memory from batch size ~12)
+        label_shift += int(crop_max)
 
     return Result(flat=final_flat, links=clinks, indices=indices,
                   shape=final_shape, dL=dL)
