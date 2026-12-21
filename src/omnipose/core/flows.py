@@ -286,11 +286,11 @@ def masks_to_flows_batch(batch, links=None, device=torch.device('cpu'),
                          affinity_field=False, initialize=False, n_iter=None,
                          verbose=False, use_grid=True):
     """
-    Batch process flows. This includes padding with relection to not have weird cutoff flows.
+    Batch process flows. This includes padding with reflection to not have weird cutoff flows.
     
     Parameters
     -------------
-    mask_batch: list, NDarray
+    batch: list, NDarray
         list of masks all of shape tyx
         
     Returns
@@ -612,7 +612,7 @@ def _extend_centers_torch(masks, centers, affinity_graph, coords=None, n_iter=20
         labelled masks 0=NO masks; 1,2,...=mask labels
     centers: int, 2D or 3D array
         array of center coordinates [[y0,x0],[x1,y1],...] or [[t0,y0,x0],...]
-    n_inter: int
+    n_iter: int
         number of iterations
     device: torch device
         what compute hardware to use to run the code (GPU VS CPU)

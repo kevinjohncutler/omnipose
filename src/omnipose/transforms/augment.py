@@ -423,8 +423,8 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., gamma_range=[.75, 2.5], 
             lists of label pairs linking parts of multi-label object together
             this is how omnipose gets around boudnary artifacts druing image warps
         scale_range: float (optional, default 1.0)
-            Range of resizing of images for augmentation. Images are resized by
-            (1-scale_range/2) + scale_range * np.random.rand()
+            Range of resizing of images for augmentation. Each axis is resized by
+            a beta-distributed factor between 1/scale_range and scale_range with mean 1
         gamma_range: float, list
            images are gamma-adjusted im**gamma for gamma in [low,high]
         tyx: int, tuple

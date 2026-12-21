@@ -36,14 +36,25 @@ class OmniModel:
     net_avg: bool (optional, default True)
         loads the 4 built-in networks and averages them if True, loads one network if False
         
-    diam_mean: float (optional, default 27.)
-        mean 'diameter', 27. is built in value for 'cyto' model
+    diam_mean: float (optional, default 30.)
+        mean 'diameter' used for rescaling; 17. for 'nuclei' models, 30. for all others
 
     device: torch device (optional, default None)
         where model is saved, overrides gpu input
         
-    model_dir: str (optional, default None)
-        overwrite the built in model directory
+    nchan: int (optional, default 1)
+        number of image channels the network takes (set to 2 for two-channel named models)
+
+    nclasses: int (optional, default None)
+        number of abstract prediction classes (2 = distance + flow, 3 = + boundary);
+        set from the model name for named models
+
+    dim: int (optional)
+        number of spatial dimensions of the network (2 or 3)
+
+    Built-in models are stored in ``~/.cellpose/models``; set the
+    ``CELLPOSE_LOCAL_MODELS_PATH`` environment variable before importing
+    ``omnipose.models`` to use a different directory.
     
 
     """

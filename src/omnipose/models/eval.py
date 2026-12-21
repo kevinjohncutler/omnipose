@@ -42,14 +42,14 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
             if None, z dimension is attempted to be automatically determined
 
         normalize: bool (default, True)
-            normalize data so 0.0=1st percentile and 1.0=99th percentile of image intensities in each channel
+            normalize data so 0.0=0.01st percentile and 1.0=99.99th percentile of image intensities in each channel
 
         invert: bool (optional, default False)
             invert image pixel intensity before running network
 
         rescale_factor: float (optional, default None)
             resize factor for each image, if None, set to 1.0
-            NOTE: the legacy kwarg `rescale` is deprecated; use `rescale_factor`.
+            NOTE: the legacy kwarg `rescale` is no longer accepted (it is ignored with a warning); use `rescale_factor`.
 
         diameter: float (optional, default None)
             diameter for each image (only used if rescale_factor is None), 
@@ -67,7 +67,7 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
         augment: bool (optional, default False)
             tiles image with overlapping tiles and flips overlapped regions to augment
 
-        tile: bool (optional, default True)
+        tile: bool (optional, default False)
             tiles image to ensure GPU/CPU memory usage limited (recommended)
 
         tile_overlap: float (optional, default 0.1)
@@ -79,6 +79,9 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
         interp: bool (optional, default True)
             interpolate during 2D dynamics (not available in 3D) 
             (in previous versions it was False)
+            (interp, flow_threshold, mask_threshold, and min_size are passed to
+            compute_masks through **kwargs; eval warns about and ignores any
+            keyword that no downstream function accepts)
 
         flow_threshold: float (optional, default 0.4)
             flow error threshold (all cells with errors below threshold are kept) (not used for 3D)
@@ -88,7 +91,6 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
 
         compute_masks: bool (optional, default True)
             Whether or not to compute dynamics and return masks.
-            This is set to False when retrieving the styles for the size model.
 
         min_size: int (optional, default 15)
             minimum number of pixels per mask, can turn off with -1
@@ -96,7 +98,7 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
         stitch_threshold: float (optional, default 0.0)
             if stitch_threshold>0.0 and not do_3D, masks are stitched in 3D to return volume segmentation
 
-        omni: bool (optional, default False)
+        omni: bool (optional, default True)
             use omnipose mask reconstruction features
         
         calc_trace: bool (optional, default False)
@@ -119,7 +121,7 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
         Result with attributes:
 
         masks: ndarray, or single 3D array (if do_3D=True)
-            labelled image, where 0=no masks; 1,2,...=mask labels
+            labeled image, where 0=no masks; 1,2,...=mask labels
 
         flows: list of Result objects, one per image, with attributes:
             .rgb      = 8-bit RGB phase plot of flow field

@@ -43,11 +43,11 @@ def get_arg_parser():
     model_args.add_argument("--nchan", default=1, type=int,
                             help="number of channels on which model is trained")
     model_args.add_argument("--kernel_size", default=2, type=int,
-                            help="kernel size for maskpool. Starts at 2, higher means more aggressive downsampling.")
+                            help="kernel size for maskpool. Starts at 2, higher means more aggressive downsampling (currently has no effect).")
     model_args.add_argument("--scale_factor", default=2, type=int,
-                            help="scale factor for upscaling / downscaling")
+                            help="scale factor for upscaling / downscaling (currently has no effect)")
     model_args.add_argument("--dilation", default=1, type=int,
-                            help="dilation for convolutions in model")
+                            help="dilation for convolutions in model (currently has no effect)")
     model_args.add_argument("--nsample", default=4, type=int,
                             help="number of up or down sampling layers in model")
     model_args.add_argument("--logits", action="store_true",
@@ -75,13 +75,13 @@ def get_arg_parser():
     algorithm_args.add_argument("--no_interp", action="store_true",
                                 help="do not interpolate when running dynamics (was default)")
     algorithm_args.add_argument("--do_3D", action="store_true",
-                                help="process images as 3D stacks of images (nplanes x nchan x Ly x Lx")
+                                help="process images as 3D stacks of images (nplanes x nchan x Ly x Lx)")
     algorithm_args.add_argument("--diameter", required=False, default=0.0, type=float,
-                                help="cell diameter, 0 disables unless sizemodel is present. Default: %(default)s")
+                                help="cell diameter, 0 disables rescaling. Default: %(default)s")
     algorithm_args.add_argument("--rescale", required=False, default=None, type=float,
-                                help="image rescaling factor (r = diameter / model diameter)")
+                                help="image rescaling factor (r = model diameter / diameter; r > 1 upsamples)")
     algorithm_args.add_argument("--stitch_threshold", required=False, default=0.0, type=float,
-                                help="compute masks in 2D then stitch together masks with IoU>0.9 across planes")
+                                help="compute masks in 2D then stitch together masks with IoU >= stitch_threshold across planes (not yet passed to eval by the CLI)")
     algorithm_args.add_argument("--flow_threshold", default=0.4, type=float,
                                 help="flow error threshold, 0 turns off this optional QC step. Default: %(default)s")
     algorithm_args.add_argument("--mask_threshold", default=0, type=float,
@@ -94,7 +94,7 @@ def get_arg_parser():
     algorithm_args.add_argument("--anisotropy", required=False, default=1.0, type=float,
                                 help="anisotropy of volume in 3D")
     algorithm_args.add_argument("--diam_threshold", required=False, default=12.0, type=float,
-                                help="cell diameter threshold for upscaling before mask rescontruction, default 12")
+                                help="cell diameter threshold for upscaling before mask reconstruction, default 12")
     algorithm_args.add_argument("--exclude_on_edges", action="store_true",
                                 help="discard masks which touch edges of image")
     algorithm_args.add_argument("--min_size", default=15, type=float,
@@ -116,7 +116,7 @@ def get_arg_parser():
     output_args.add_argument("--save_flows", action="store_true",
                              help="whether or not to save RGB images of flows when masks are saved (disabled by default)")
     output_args.add_argument("--save_ncolor", action="store_true",
-                             help="whether or not to save minimal ""n-color"" masks (disabled by default")
+                             help="whether or not to save minimal 'n-color' masks (disabled by default)")
     output_args.add_argument("--transparency", action="store_true",
                              help="store flows with background transparent (alpha=flow magnitude) (disabled by default)")
 
@@ -138,28 +138,28 @@ def get_arg_parser():
                                default=0, type=int, help="number of dataloader workers. Default: %(default)s")
     training_args.add_argument("--min_train_masks",
                                default=1, type=int,
-                               help="minimum number of masks a training image must have to be used. Default: %(default)s")
+                               help="minimum number of masks a training image must have to be used (only applied with --logits). Default: %(default)s")
     training_args.add_argument("--residual_on",
-                               default=1, type=int, help="use residual connections")
+                               default=1, type=int, help="use residual connections (currently has no effect)")
     training_args.add_argument("--style_on",
-                               default=1, type=int, help="use style vector")
+                               default=1, type=int, help="use style vector (currently has no effect)")
     training_args.add_argument("--concatenation",
                                default=0, type=int,
                                help=("concatenate downsampled layers with upsampled layers "
-                                     "(off by default which means they are added)"))
+                                     "(off by default which means they are added) (currently has no effect)"))
     training_args.add_argument("--save_every",
                                default=100, type=int, help="number of epochs to skip between saves. Default: %(default)s")
     training_args.add_argument("--save_each", action="store_true",
-                               help="save the model under a different filename per --save_every epoch for later comparsion")
+                               help="save the model under a different filename per --save_every epoch for later comparison")
     training_args.add_argument("--no_save", action="store_true",
                                help="disable saving trained model checkpoints")
     training_args.add_argument("--RAdam", action="store_true", help="use RAdam instead of SGD")
     training_args.add_argument("--allow_blank_masks", action="store_true",
-                               help="allow training on images with no masks (default is to skip these images)")
+                               help="allow training on images with no masks (default is to skip these images) (currently has no effect)")
 
     training_args.add_argument("--checkpoint", action="store_true",
-                               help="turn on checkpoints to reduce memory usage")
-    training_args.add_argument("--dropout", action="store_true", help="Use dropout in training")
+                               help="turn on checkpoints to reduce memory usage (currently has no effect)")
+    training_args.add_argument("--dropout", action="store_true", help="Use dropout in training (currently has no effect)")
     training_args.add_argument("--tyx",
                                default=None, type=str, help="list of yx, zyx, or tyx dimensions for training")
     training_args.add_argument("--links", action="store_true",
