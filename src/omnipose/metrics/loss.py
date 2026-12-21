@@ -77,7 +77,10 @@ def nearest_interp_batched(vf, points):
     so every component is sampled at the correct ND location.
     """
     B, D, *dims = vf.shape
-    idx = [torch.clamp(points[:, k], 0, dims[k] - 1).round().long() for k in range(D)]
+    # NaN first: clamp keeps NaN, and NaN.long() is a huge negative index on CUDA, which fires a device-side assert
+    # in gather and kills training (a non-finite flow prediction under AMP did this at epoch 2786 of a 4000-epoch
+    # run). Mapped to 0, the step's loss is still non-finite, so the scaler or the finite check skips the step.
+    idx = [torch.clamp(torch.nan_to_num(points[:, k], nan=0.0), 0, dims[k] - 1).round().long() for k in range(D)]
     strides = [1] * D
     for k in range(D - 2, -1, -1):
         strides[k] = strides[k + 1] * dims[k + 1]

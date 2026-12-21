@@ -1,3 +1,4 @@
+import pytest
 import torch
 
 from omnipose.core import loss as loss_mod
@@ -53,3 +54,19 @@ def test_loss_full_branch():
     assert torch.is_tensor(total)
     assert torch.is_tensor(raw)
     assert isinstance(raw_losses, dict)
+
+
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+def test_flow_sampler_survives_nan_positions(device):
+    """A non-finite flow prediction makes NaN positions in the Euler integration; the sampler must not index out of
+    range (on CUDA that is a device-side assert that kills training). The step is then skipped as non-finite."""
+    from omnipose.metrics.loss import nearest_interp_batched
+    vf = torch.randn(2, 2, 8, 9, device=device)
+    pts = torch.rand(2, 2, 8, 9, device=device) * 8
+    pts[0, 0, 3, 3] = float("nan")
+    pts[1, 1, 5, 2] = float("inf")
+    pts[1, 0, 0, 0] = -float("inf")
+    out = nearest_interp_batched(vf, pts)
+    if device == "cuda":
+        torch.cuda.synchronize()
+    assert out.shape == vf.shape and torch.isfinite(out).all()
