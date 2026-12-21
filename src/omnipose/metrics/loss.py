@@ -120,8 +120,10 @@ class AffinityLoss(torch.nn.Module):
     def forward(self, flow_pred, dist_pred, flow_gt, dist_gt,
                 mode='foreground', 
                 mask_threshold=0,  # zero defines background vs foreground
-                random_frac=0.5, 
-                seed=None):
+                random_frac=0.5,
+                seed=None,
+                hard_graph=False,
+                weight=None):
         """
         Compute affinity, Euler, and boundary losses between predicted and ground-truth
         flow / distance fields.
@@ -211,6 +213,15 @@ class AffinityLoss(torch.nn.Module):
 
         fp_pred, fp_gt = torch.chunk(final_points_all, 2, dim=0)
 
+        if not hard_graph:
+            # The hard affinity graph is built from yes/no tests, so lossA and lossB derived from it
+            # have exactly zero gradient; building it costs memory and time on every step. Training
+            # uses only the Euler term. Pass hard_graph=True to compute lossA and lossB for logging.
+            zero = torch.zeros((), device=fp_pred.device)
+            # weight (B, *spatial), optional: per-pixel weight for the Euler endpoint error
+            w_e = None if weight is None else weight.unsqueeze(1)
+            return zero, self.MSE(fp_pred, fp_gt, w_e), zero
+
         ags = []
         fps = []
         bds = []
@@ -230,7 +241,9 @@ class AffinityLoss(torch.nn.Module):
                                                 )
             ags.append(affinity_graph*1.0)
 
-            csum = torch.sum(affinity_graph, axis=1)
+            # affinity_graph is (S, B, *spatial): sum over the S neighbor directions to count
+            # each pixel's connections. (Summing axis 1 counted images in the batch instead.)
+            csum = torch.sum(affinity_graph, axis=0)
             bds.append(1.0*torch.logical_and(csum<(3**self.dim-1), csum>=self.dim))
         
         # lossA = self.BCE(*ags)

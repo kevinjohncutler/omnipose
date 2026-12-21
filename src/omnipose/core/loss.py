@@ -32,18 +32,23 @@ def loss(self, lbl, y, ext_loss=None):
         flow = y[:, :self.dim]
         dt = y[:, self.dim]
 
+        # nclasses == dim + 2: the network also predicts a boundary channel. Its cross-entropy used to be
+        # stored in bd_loss and then overwritten by the distance-derivative loss below, so the boundary
+        # channel was never trained. It is now its own term.
+        bd_bce = None
         if self.nclasses == (self.dim + 2):
             bd = torch.sigmoid(y[:, self.dim + 1])
-            bd_loss = self.BCELoss(bd, boundary)
-        else:
-            bd_loss = torch.tensor(0.0, device=self.device)
+            bd_bce = self.BCELoss(bd, boundary)
 
         dist_loss = self.WeightedMSE(dt, dist, w)
 
-        lossA, lossE, lossB = self.AffinityLoss(flow, dt, veci, dist,
-                                                mode='all',
-                                                seed=0,
-                                                )
+        # Only the Euler term trains: the hard affinity graph terms (lossA, lossB) have exactly zero
+        # gradient, so they are no longer computed or added (AffinityLoss(..., hard_graph=True) still
+        # returns them for inspection).
+        _, lossE, _ = self.AffinityLoss(flow, dt, veci, dist,
+                                        mode='all',
+                                        seed=0,
+                                        )
         div = divergence_torch(veci)
         div_flow = divergence_torch(flow)
 
@@ -61,16 +66,17 @@ def loss(self, lbl, y, ext_loss=None):
             'bd_loss': bd_loss.detach(),
             'norm_loss': norm_loss.detach(),
             'dist_loss': dist_loss.detach(),
-            'lossA': lossA.detach(),
             'lossE': lossE.detach(),
-            'lossB': lossB.detach(),
             'lossDC': lossDC.detach(),
         }
 
         losses = [flow_mse, SSL, bd_loss, norm_loss, dist_loss,
-                  lossA, lossE, lossB,
+                  lossE,
                   lossDC,
                   ]
+        if bd_bce is not None:
+            raw_losses['bd_bce'] = bd_bce.detach()
+            losses.append(bd_bce)
         raw_loss = sum(losses).detach() / len(losses)
 
         if ext_loss is not None:
