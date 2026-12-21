@@ -2,6 +2,13 @@ from .imports import *
 from . import run_metadata
 
 
+def _dp_device_ids(device, n_gpu):
+    """DataParallel device ids with the model's own device first (DataParallel requires the module on
+    device_ids[0], so range(n_gpu) crashed for a model on cuda:1)."""
+    home = device.index if device.index is not None else torch.cuda.current_device()
+    return [home] + [i for i in range(n_gpu) if i != home]
+
+
 def _calibrate_data_parallel(net, batch_size, tyx, n_gpu, device, n_calib=5):
     """
     Measure 1-GPU vs DataParallel inference speed at the actual batch/image size.
@@ -25,17 +32,17 @@ def _calibrate_data_parallel(net, batch_size, tyx, n_gpu, device, n_calib=5):
     torch.cuda.synchronize(device)
     t_1gpu = (time.perf_counter() - t0) / n_calib * 1000
 
-    net_dp = nn.DataParallel(net, device_ids=list(range(n_gpu)))
+    net_dp = nn.DataParallel(net, device_ids=_dp_device_ids(device, n_gpu))
     with torch.no_grad():
         for _ in range(3):
             net_dp(dummy)
-    torch.cuda.synchronize()
+    torch.cuda.synchronize(device)
 
     t0 = time.perf_counter()
     with torch.no_grad():
         for _ in range(n_calib):
             net_dp(dummy)
-    torch.cuda.synchronize()
+    torch.cuda.synchronize(device)
     t_dp = (time.perf_counter() - t0) / n_calib * 1000
 
     del net_dp, dummy
@@ -54,7 +61,7 @@ def train(self, train_data, train_labels, train_links=None,
           do_rescale=True, min_train_masks=5, netstr=None, tyx=None, timing=False, do_autocast=None,
           affinity_field=False, sym_kernels=False,
           symmetry_weight=0.0, compile=False, graph_aug=False, graph_clean="blocks", graph_interp="vote",
-          cuda_graph=False, gpu_augment=False, channels_last=None, **kwargs):
+          cuda_graph=False, gpu_augment=False, gpus=None, channels_last=None, **kwargs):
 
     """ train network with images train_data 
     
@@ -147,6 +154,24 @@ def train(self, train_data, train_labels, train_links=None,
             fetch arrays. NVIDIA GPUs only; ignored elsewhere and with graph_aug. Same augmentation families
             and parameter distributions as the default path, not the same random stream.
 
+        gpus: None, int, or list of CUDA device ids (default, None)
+            train on several GPUs with DistributedDataParallel, one process per GPU. An int N uses the
+            model's device plus the next N-1 GPUs; a list names the devices (the model's device, if listed,
+            runs first). The calling process is rank 0 on the model's device: logging, the training log, the
+            loss history, checkpoints, ``_epoch_callback``, and the returned model all live there, as in
+            single-GPU training. The other ranks are spawned processes that get a copy of the model and the
+            prepared data. Each GPU runs batches of ``batch_size`` (disjoint shards of every epoch, see
+            data.sampler.CyclingRandomBatchSampler), gradients are averaged across GPUs, and the learning
+            rate is not rescaled: training on N GPUs is single-GPU training with batch ``N * batch_size``
+            and N times fewer steps per epoch, except that BatchNorm statistics are per GPU (running
+            statistics are averaged across GPUs every epoch). Works with cuda_graph (the whole step,
+            including the gradient all-reduce and the update, is captured; set the environment variable
+            OMNIPOSE_DDP_GRAPH=eager_allreduce to capture forward and backward only and all-reduce
+            eagerly), gpu_augment, compile, and torchnd-converted networks. Needs NCCL (Linux) for
+            cuda_graph; elsewhere the gloo backend is used without graphs. ``gpus=1`` trains on one GPU and
+            skips the automatic DataParallel calibration that otherwise runs on multi-GPU machines. Inside an
+            already initialized process group (torchrun), each process trains as its rank without spawning.
+
         do_autocast: None or bool (default, None)
             mixed-precision training (float16 autocast with a gradient scaler). None picks it for 3D on
             NVIDIA GPUs and full fp32 otherwise. In 3D it matched exact fp32 quality (sim3dwgpu, 600 epochs:
@@ -235,7 +260,13 @@ def train(self, train_data, train_labels, train_links=None,
     if channels is None:
         models_logger.warning('channels is set to None, input must therefore have nchan channels (default is 2)')
     train_kwargs = split_kwargs_for(self._train_net, locals(), exclude={"self", "kwargs"})
-    model_path = self._train_net(**train_kwargs)
+    devices = _resolve_gpus(self, gpus)
+    if devices == 'external':
+        model_path = _train_external_group(self, train_kwargs)
+    elif devices is not None:
+        model_path = _train_distributed(self, train_kwargs, devices)
+    else:
+        model_path = self._train_net(**train_kwargs)
     self.pretrained_model = model_path
     return model_path
 
@@ -368,6 +399,10 @@ def _forward_loss_backward(self, x, lbl, symmetry_weight, capture=False):
             pred[:, :self.dim] = realign_flow_channels(pred[:, :self.dim], perm, flips)
         return pred
 
+    # the symmetry forwards run without gradients, so under DistributedDataParallel they call the wrapped
+    # module directly: no DDP bookkeeping and no collectives for them
+    sym_net = self.net.module if isinstance(self.net, nn.parallel.DistributedDataParallel) else self.net
+
     def forward_with_symmetry(batch):
         y_main = self.net(batch)[0]
         if symmetry_weight <= 0 or self.dim < 1:
@@ -382,7 +417,7 @@ def _forward_loss_backward(self, x, lbl, symmetry_weight, capture=False):
             # still flow through y_main, and BatchNorm statistics still update
             # under no_grad in training mode, so the optimization is unchanged.
             with torch.no_grad():
-                y_sym = self.net(batch_sym)[0]
+                y_sym = sym_net(batch_sym)[0]
                 y_sym = align_prediction(y_sym, perm, flips)
             sym_losses.append(self.MSELoss(y_sym, y_main))
         sym_loss = torch.stack(sym_losses).mean()
@@ -482,10 +517,16 @@ class _GraphedStep:
     parameters (the same tensors), and Python numbers used inside the loss."""
 
     WARMUP = 3
+    DDP_WARMUP = 11     # torch.cuda graphs docs: at least 11 DDP-enabled eager iterations before capture
     MAX_GRAPHS = 4
 
     def __init__(self, model):
         self.model, self.graphs, self.warm = model, {}, {}
+        self.warmup = self.WARMUP
+        # under DistributedDataParallel: True captures the gradient all-reduce (DDP's NCCL calls) and the update
+        # in the graph; False captures forward and backward without synchronization (DDP no_sync) and
+        # all-reduces the gradients and runs the update eagerly after each replay
+        self.allreduce_in_graph = True
         # one memory pool for every graph: a second shape (say, an epoch's smaller last batch) then costs
         # only its own gradients and inputs, not a second copy of the activations. Safe because each
         # replay's outputs are read before the next replay, and the tensors that must survive (gradients,
@@ -512,7 +553,7 @@ class _GraphedStep:
             n = self.warm.get(key, 0)
             if len(self.graphs) >= self.MAX_GRAPHS:
                 return _eager_step(m, x, lbl, symmetry_weight)
-            if n < self.WARMUP:
+            if n < self.warmup:
                 self.warm[key] = n + 1
                 side = self._side()
                 side.wait_stream(torch.cuda.current_stream())
@@ -527,6 +568,8 @@ class _GraphedStep:
         graph.replay()
         for p, grad in grads:      # the graph writes these; re-attach in case anything cleared .grad
             p.grad = grad
+        if self._eager_allreduce():
+            _allreduce_grads([g for _, g in grads])
         if flags is None:
             _finish_step(m, loss)
         else:                      # the update ran in the graph (skipped on the GPU if anything was not finite)
@@ -547,18 +590,298 @@ class _GraphedStep:
         sx, sl = x.clone(), lbl.clone()
         torch.cuda.empty_cache()     # memory cached by the eager steps cannot serve the graph's pool
         graph = torch.cuda.CUDAGraph()
-        capture_update = _update_capturable(m.optimizer)
+        eager_allreduce = self._eager_allreduce()
+        capture_update = _update_capturable(m.optimizer) and not eager_allreduce
+        no_sync = m.net.no_sync() if eager_allreduce else nullcontext()
         # thread_local: other threads (the DataLoader's pin-memory thread when num_workers > 0) keep running
         # during capture, and their CUDA calls must not invalidate it
         # stream=: torch.cuda.graph's default capture stream is one per process, made on whichever device was current
         # at the first capture, so a later capture on another device would record nothing
-        with torch.cuda.graph(graph, pool=self.pool, stream=self._side(), capture_error_mode='thread_local'):
+        with no_sync, torch.cuda.graph(graph, pool=self.pool, stream=self._side(),
+                                       capture_error_mode='thread_local'):
             loss, raw_loss, raw_losses = _forward_loss_backward(m, sx, sl, symmetry_weight, capture=True)
             flags = _graph_update(m, loss) if capture_update else None
         grads = [(p, p.grad) for p in m.net.parameters() if p.grad is not None]
         # keep only detached outputs: the captured autograd graph must not stay alive, or later eager
         # backward passes (warm-up of another shape) share its gradient-accumulation nodes across streams
         return graph, sx, sl, loss.detach(), raw_loss.detach(), raw_losses, grads, flags
+
+    def _eager_allreduce(self):
+        return (not self.allreduce_in_graph
+                and isinstance(self.model.net, nn.parallel.DistributedDataParallel))
+
+
+def _allreduce_grads(grads):
+    """Average gradients across ranks in one all-reduce of a flat buffer (the eager-all-reduce variant of
+    graphed DDP training)."""
+    import torch.distributed as dist
+    flat = torch.cat([g.reshape(-1) for g in grads])
+    dist.all_reduce(flat)
+    flat.div_(dist.get_world_size())
+    torch._foreach_copy_(grads, [v.view_as(g) for v, g in zip(flat.split([g.numel() for g in grads]), grads)])
+
+
+# ---------------------------------------------------------------------------------------------------------- #
+# Multi-GPU training: DistributedDataParallel, one process per GPU (train(..., gpus=N))
+# ---------------------------------------------------------------------------------------------------------- #
+
+def _bare_net(net):
+    """The network inside DataParallel or DistributedDataParallel (a compiled network stays compiled)."""
+    return net.module if isinstance(net, (nn.DataParallel, nn.parallel.DistributedDataParallel)) else net
+
+
+def _resolve_gpus(self, gpus):
+    """CUDA device indices to train on, rank 0 first; None for one process; 'external' inside a process group
+    someone else initialized (torchrun)."""
+    import torch.distributed as dist
+    if dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1:
+        return 'external'
+    if gpus is None:
+        return None
+    if self.device.type != 'cuda' or not torch.cuda.is_available():
+        if gpus != 1:
+            models_logger.warning(f'>>>> gpus={gpus} ignored: the model is not on an NVIDIA GPU')
+        return None
+    home = self.device.index if self.device.index is not None else torch.cuda.current_device()
+    n_avail = torch.cuda.device_count()
+    if isinstance(gpus, (int, np.integer)):
+        n = int(gpus)
+        ids = [home] + [i for i in range(n_avail) if i != home][:max(0, n - 1)]
+        if len(ids) < n:
+            models_logger.warning(f'>>>> gpus={n} requested, only {len(ids)} available; using {ids}')
+    else:
+        ids = []
+        for g in gpus:
+            i = torch.device(g).index if isinstance(g, (str, torch.device)) else int(g)
+            i = torch.cuda.current_device() if i is None else i
+            if not 0 <= i < n_avail:
+                raise ValueError(f'gpus: no CUDA device {g!r} ({n_avail} visible)')
+            if i not in ids:
+                ids.append(i)
+        if home in ids:
+            ids.remove(home)
+            ids.insert(0, home)
+    return ids if len(ids) > 1 else None
+
+
+def _free_port():
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+def _ddp_timeout():
+    # long enough for a slow _epoch_callback on rank 0 (validation) while the other ranks wait
+    return datetime.timedelta(minutes=float(os.environ.get('OMNIPOSE_DDP_TIMEOUT_MIN', 120)))
+
+
+# training state that a helper rank rebuilds itself (and that may not pickle)
+_HELPER_DROP = ('optimizer', 'scaler', 'MSELoss', 'BCELoss', 'SSNLoss', 'WeightedMSE', 'AffinityLoss',
+                'DerivativeLoss', '_graphed_steps', '_graphed_flows', '_gpu_augment', '_epoch_callback',
+                'loss_history', '_ddp', '_last_raw_losses')
+
+
+def _helper_copy(self):
+    """A picklable copy of the model for a helper rank: the network on the CPU, without training state."""
+    import copy
+    helper = copy.copy(self)
+    for k in _HELPER_DROP:
+        helper.__dict__.pop(k, None)
+    helper.net = copy.deepcopy(_bare_net(self.net)).to('cpu')
+    helper.device = torch.device('cpu')
+    return helper
+
+
+def _ddp_helper(rank, world, device_index, port, backend, model, train_kwargs, seed):
+    """Entry point of a spawned helper rank (rank > 0): train the model copy on its own GPU, silently."""
+    import logging
+    import threading
+    import torch.distributed as dist
+    logging.disable(logging.WARNING)          # rank 0 logs; helpers print errors only
+    parent = os.getppid()
+
+    def orphan_watch():       # rank 0 killed outright (no cleanup): exit instead of waiting in NCCL until the timeout
+        while True:
+            time.sleep(5)
+            if os.getppid() != parent:
+                os._exit(1)
+    threading.Thread(target=orphan_watch, daemon=True).start()
+    dev = torch.device('cuda', device_index)
+    torch.cuda.set_device(dev)
+    torch.manual_seed(seed + 7919 * rank)      # dataloader worker seeds differ from rank 0's
+    dist.init_process_group(backend, init_method=f'tcp://127.0.0.1:{port}', rank=rank, world_size=world,
+                            timeout=_ddp_timeout())
+    try:
+        model.device, model.gpu = dev, True
+        model.net.to(dev)
+        model._ddp = dict(rank=rank, world=world)
+        model._train_net(**train_kwargs)
+        print(f'[omnipose ddp] rank {rank} on cuda:{device_index} done, peak memory '
+              f'{torch.cuda.max_memory_allocated(dev) / 2**20:.0f} MB', flush=True)
+    finally:
+        dist.destroy_process_group()
+
+
+def _abort_group():
+    """Best effort: abort the NCCL communicators so a rank blocked on a dead peer raises instead of hanging."""
+    import torch.distributed as dist
+    try:
+        from torch.distributed.distributed_c10d import _abort_process_group
+        _abort_process_group()
+        return
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        dist.distributed_c10d._get_default_group()._get_backend(torch.device('cuda')).abort()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _train_distributed(self, train_kwargs, devices):
+    """Run _train_net on len(devices) GPUs: this process is rank 0 on devices[0], helpers are spawned for the
+    rest. Returns rank 0's model path; self.net holds the trained weights on the caller's device."""
+    import threading
+    import torch.distributed as dist
+    import torch.multiprocessing as tmp
+    world = len(devices)
+    train_kwargs = dict(train_kwargs)
+    backend = 'nccl' if dist.is_available() and dist.is_nccl_available() else 'gloo'
+    if backend != 'nccl' and train_kwargs.get('cuda_graph'):
+        models_logger.warning('>>>> cuda_graph ignored: multi-GPU graphs need NCCL (Linux)')
+        train_kwargs['cuda_graph'] = False
+    env_old = os.environ.get('TORCH_NCCL_ASYNC_ERROR_HANDLING')
+    if train_kwargs.get('cuda_graph'):
+        # torch.cuda graphs docs, whole-network capture with DDP: async error handling off before process group init
+        os.environ['TORCH_NCCL_ASYNC_ERROR_HANDLING'] = '0'
+    home_device, home_current = self.device, torch.cuda.current_device()
+    dev0 = torch.device('cuda', devices[0])
+    port = _free_port()
+    models_logger.info(f'>>>> DistributedDataParallel on {world} GPUs {devices} ({backend}), batch_size '
+                       f'{train_kwargs.get("batch_size")} per GPU, {world * train_kwargs.get("batch_size", 0)} total')
+    helper = _helper_copy(self)
+    ctx = tmp.get_context('spawn')
+    procs, failed, done = [], [], threading.Event()
+    seed = torch.initial_seed()
+    try:
+        for rank in range(1, world):
+            # not daemonic: a helper's dataloader workers are its children
+            p = ctx.Process(target=_ddp_helper, args=(rank, world, devices[rank], port, backend, helper,
+                                                      train_kwargs, seed))
+            p.start()
+            procs.append(p)
+        del helper
+
+        def watch():                # a helper that dies would leave rank 0 waiting in a collective
+            while not done.wait(2.0):
+                for p in procs:
+                    if p.exitcode not in (None, 0) and p not in failed:
+                        failed.append(p)
+                        models_logger.error(f'>>>> DDP helper process {p.pid} exited with code {p.exitcode}; '
+                                            'aborting the process group')
+                        _abort_group()
+        threading.Thread(target=watch, daemon=True).start()
+
+        if dev0 != home_device:
+            self.net.to(dev0)
+            self.device = dev0
+        torch.cuda.set_device(dev0)
+        dist.init_process_group(backend, init_method=f'tcp://127.0.0.1:{port}', rank=0, world_size=world,
+                                timeout=_ddp_timeout())
+        self._ddp = dict(rank=0, world=world)
+        try:
+            path = self._train_net(**train_kwargs)
+        finally:
+            self._ddp = None
+            done.set()
+            try:
+                dist.destroy_process_group()
+            except Exception:  # noqa: BLE001
+                pass
+        for p in procs:
+            p.join(timeout=300)
+        if failed or any(p.exitcode not in (None, 0) for p in procs):
+            raise RuntimeError('a DistributedDataParallel helper process failed (see its traceback above)')
+        return path
+    finally:
+        done.set()
+        for p in procs:
+            if p.is_alive():
+                p.join(timeout=10)
+            if p.is_alive():
+                p.terminate()
+                p.join(timeout=10)
+        if self.device != home_device:
+            self.net.to(home_device)
+            self.device = home_device
+        torch.cuda.set_device(home_current)
+        if env_old is None:
+            os.environ.pop('TORCH_NCCL_ASYNC_ERROR_HANDLING', None)
+        else:
+            os.environ['TORCH_NCCL_ASYNC_ERROR_HANDLING'] = env_old
+
+
+def _train_external_group(self, train_kwargs):
+    """Train as this process's rank of a process group initialized by the caller (for example torchrun, with
+    the model already on this rank's device)."""
+    import torch.distributed as dist
+    self._ddp = dict(rank=dist.get_rank(), world=dist.get_world_size())
+    try:
+        return self._train_net(**train_kwargs)
+    finally:
+        self._ddp = None
+
+
+def _wrap_ddp(self, stream=None):
+    """DistributedDataParallel around self.net, without per-forward buffer broadcasts: BatchNorm running
+    statistics are averaged across ranks once per epoch instead (_ddp_epoch_sync). With ``stream`` (CUDA
+    graphs), DDP is built on that side stream, the one the warm-up steps and the capture run on (the
+    torch.cuda graphs recipe for capturing a DDP step); otherwise on the current stream, where the eager
+    steps run (DDP keeps references to autograd nodes made at construction, which must share their stream)."""
+    import inspect
+    from torch.nn.parallel import DistributedDataParallel as DDP
+    # newer PyTorch renamed broadcast_buffers (still syncing buffers once at construction, which is wanted here)
+    kw = ({'forward_sync_buffers': False} if 'forward_sync_buffers' in inspect.signature(DDP).parameters
+          else {'broadcast_buffers': False})
+    dev = self.device
+    if dev.type != 'cuda':
+        return DDP(self.net, **kw)
+    if stream is None:
+        return DDP(self.net, device_ids=[dev.index], output_device=dev.index, **kw)
+    stream.wait_stream(torch.cuda.current_stream(dev))
+    with torch.cuda.stream(stream):
+        net = DDP(self.net, device_ids=[dev.index], output_device=dev.index, **kw)
+    torch.cuda.current_stream(dev).wait_stream(stream)
+    return net
+
+
+def _ddp_epoch_sync(self, lsum, term_sums):
+    """End of an epoch under DDP: average the epoch's loss sums and the BatchNorm running statistics across
+    ranks (one all-reduce each), so every rank logs the global loss and holds the same buffers."""
+    import torch.distributed as dist
+    world = dist.get_world_size()
+    keys = sorted(term_sums)
+    vals = torch.stack([torch.as_tensor(lsum, dtype=torch.float32, device=self.device).reshape(())]
+                       + [torch.as_tensor(term_sums[k], dtype=torch.float32, device=self.device).reshape(())
+                          for k in keys])
+    dist.all_reduce(vals)
+    vals /= world
+    bufs = [b for b in _bare_net(self.net).buffers() if b.is_floating_point()]
+    if bufs:
+        _allreduce_grads(bufs)       # the same flat-buffer average
+    return vals[0], {k: vals[i + 1] for i, k in enumerate(keys)}
+
+
+def _ddp_param_drift(self):
+    """Largest absolute difference between any rank's parameters and rank 0's (0.0 when in sync)."""
+    import torch.distributed as dist
+    params = [p.detach() for p in _bare_net(self.net).parameters()]
+    flat = torch.cat([p.reshape(-1).float() for p in params])
+    ref = flat.clone()
+    dist.broadcast(ref, src=0)
+    drift = (flat - ref).abs().max().reshape(1)
+    dist.all_reduce(drift, op=dist.ReduceOp.MAX)
+    return float(drift)
 
 
 
@@ -726,7 +1049,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                sym_kernels=False,
                symmetry_weight=0.0, compile=False,
                norm_params=None, channel_axis=None, graph_aug=False, graph_clean="blocks", graph_interp="vote",
-               cuda_graph=False, gpu_augment=False, channels_last=None):
+               cuda_graph=False, gpu_augment=False, gpus=None, channels_last=None):
     """ train function uses loss function core_loss in models.py """
 
     # Resolve num_workers: -1 means "auto" (use workers when GPU is available)
@@ -744,6 +1067,13 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                                       'train_links', 'test_data', 'test_labels',
                                       'test_links'}}
     self._run_json_path = None
+
+    # multi-GPU (train(..., gpus=N)): self._ddp is set by the launcher; only rank 0 saves and logs
+    _ddp = getattr(self, '_ddp', None)
+    rank, world = (_ddp['rank'], _ddp['world']) if _ddp else (0, 1)
+    is_main = rank == 0
+    if not is_main:
+        save_path = None
 
     d = datetime.datetime.now()
     self.autocast = _use_autocast(self, do_autocast)
@@ -872,8 +1202,12 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     # ------------------------------------------------------------------ #
     # Auto-calibrate DataParallel: only engage if it helps at this config
     # ------------------------------------------------------------------ #
+    # Skipped when the caller chose the GPUs (gpus=...), under DistributedDataParallel, and with cuda_graph
+    # (DataParallel would disable the graphs; gpus=N is the multi-GPU path that keeps them).
     _unwrap_dp_after_training = False
-    if getattr(self, 'n_gpu', 1) > 1 and not isinstance(self.net, nn.DataParallel):
+    if getattr(self, 'n_gpu', 1) > 1 and _ddp is None and gpus is None and cuda_graph:
+        models_logger.info('>>>> DataParallel auto-calibration skipped (cuda_graph); use gpus=N for multi-GPU training')
+    elif getattr(self, 'n_gpu', 1) > 1 and _ddp is None and gpus is None and not isinstance(self.net, nn.DataParallel):
         models_logger.info(
             f'>>>> Calibrating DataParallel ({self.n_gpu} GPUs) at batch={batch_size}, tyx={tyx}...'
         )
@@ -886,7 +1220,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                 f'>>>> DataParallel engaged: 1-GPU {t1:.1f}ms → {self.n_gpu}-GPU {tdp:.1f}ms per batch'
                 f' ({t1/tdp:.2f}x speedup)'
             )
-            self.net = nn.DataParallel(self.net, device_ids=list(range(self.n_gpu)))
+            self.net = nn.DataParallel(self.net, device_ids=_dp_device_ids(self.device, self.n_gpu))
             _unwrap_dp_after_training = True
         else:
             px = tyx[0] if tyx else 224
@@ -915,6 +1249,21 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                 self._set_optimizer(self.learning_rate[0], momentum, weight_decay, SGD, fused=True)
             self._graphed_steps = _GraphedStep(self)
 
+    # DistributedDataParallel: after compile and after the optimizer (DDP adds no parameters); its constructor
+    # broadcasts rank 0's weights, so every rank starts from the same network
+    if _ddp is not None:
+        _stream = None
+        if self._graphed_steps is not None:
+            with torch.cuda.device(self.device):
+                _stream = self._graphed_steps._side()
+        self.net = _wrap_ddp(self, _stream)
+        if self._graphed_steps is not None:
+            self._graphed_steps.warmup = _GraphedStep.DDP_WARMUP
+            self._graphed_steps.allreduce_in_graph = os.environ.get('OMNIPOSE_DDP_GRAPH', 'full') != 'eager_allreduce'
+            models_logger.info('>>>> CUDA graph with DDP: ' + ('whole step captured (all-reduce and update included)'
+                               if self._graphed_steps.allreduce_in_graph else
+                               'forward and backward captured, all-reduce and update eager'))
+
     # Batched GPU augmentation in the main process (transforms.augment_gpu); workers only fetch arrays
     self._gpu_augment = None
     gpu_augment = bool(gpu_augment)
@@ -937,6 +1286,8 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         if netstr is None:
             netstr = '{}_{}_{}'.format(self.net_type, file_label, d.strftime("%Y_%m_%d_%H_%M_%S.%f"))
         try:
+            if _ddp is not None:
+                _train_net_locals['world_size'] = world
             _header = dict(arguments=_train_net_locals, netstr=netstr,
                            model=dict(nclasses=getattr(self, 'nclasses', None), nchan=getattr(self, 'nchan', None),
                                       dim=getattr(self, 'dim', None), net_type=getattr(self, 'net_type', None),
@@ -947,7 +1298,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                                    [core_logger, models_logger])
         except Exception as _exc:  # noqa: BLE001 - a log must never stop training
             core_logger.warning(f'Could not open the training log: {_exc}')
-    else:
+    elif is_main:
         core_logger.warning('WARNING: no save_path given, model not saving')
 
     ksave = 0
@@ -1034,6 +1385,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         # cuda_graph: every batch full, so one graph serves the whole run (an epoch's smaller last batch would
         # add a second graph plus eager warm-up steps, which in 3D can need more memory than eager training)
         full_batches=self.cuda_graph,
+        rank=rank, world_size=world,      # multi-GPU: this rank's disjoint shard of every step (always full)
     )
     params = dict(
         batch_sampler=batch_sampler,
@@ -1077,8 +1429,8 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
             t_epoch = time.time()
 
             # reproducible batches - match omnipose manual path (core.py line 1312)
-            np.random.seed(epoch)
-            torch.manual_seed(epoch)   # seeds torch augmentation path
+            np.random.seed(epoch if rank == 0 else [epoch, rank])
+            torch.manual_seed(epoch + 1000003 * rank)   # seeds torch augmentation path (distinct per GPU)
 
             inds = []
             for batch_idx in range(steps_per_epoch):
@@ -1146,6 +1498,8 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
 
             # Compute and log epoch-level loss: one history entry and one log line per epoch, with the
             # mean of every loss term (the history used to keep every batch, which grew without bound)
+            if _ddp is not None:      # global epoch loss and terms; BatchNorm running statistics averaged
+                lsum, term_sums = _ddp_epoch_sync(self, lsum, term_sums)
             epoch_avg_loss = float(lsum / nsum) if nsum > 0 else 0.0
             term_means = {k: float(v) / max(nsum, 1) for k, v in term_sums.items()}
             self._last_raw_losses = term_means
@@ -1167,7 +1521,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                     self._run_json_path = run_metadata.run_json_path_for(self._loss_history_path)
                     # Write initial run.json (status=running) now that all params are resolved
                     run_payload = run_metadata.capture_run_metadata(
-                        self, self.net, _train_net_locals,
+                        self, _bare_net(self.net), _train_net_locals,
                         train_data, train_labels,
                         test_data, test_labels,
                         save_path=save_path, netstr=netstr,
@@ -1193,10 +1547,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                         ksave += 1
                         core_logger.info(f'saving network parameters to file://{file_name}')
 
-                        if isinstance(self.net, nn.DataParallel):
-                            self.net.module.save_model(file_name)
-                        else:
-                            self.net.save_model(file_name)
+                        _bare_net(self.net).save_model(file_name)
 
                     # Save loss history alongside model checkpoint (survives crashes)
                     if self._loss_history_path is not None:
@@ -1208,8 +1559,20 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
             # Optional per-epoch hook (validation during training, external
             # checkpointing). Set model._epoch_callback = fn(model, epoch).
             _epoch_cb = getattr(self, '_epoch_callback', None)
-            if _epoch_cb is not None:
-                _epoch_cb(self, epoch)
+            if _epoch_cb is not None and is_main:
+                _ddp_net, self.net = self.net, _bare_net(self.net) if _ddp is not None else self.net
+                try:          # the callback sees the plain network (DDP lacks its attributes, e.g. save_model)
+                    _epoch_cb(self, epoch)
+                finally:
+                    self.net = _ddp_net
+
+        if _ddp is not None:
+            self.ddp_param_drift = _ddp_param_drift(self)
+            if self.ddp_param_drift > 0:
+                models_logger.warning(f'>>>> ranks out of sync after training: max parameter difference '
+                                      f'{self.ddp_param_drift:.3g}')
+            elif is_main:
+                models_logger.info('>>>> DDP ranks in sync after training (identical parameters)')
 
     finally:
         # Runs on both normal exit and exception — ensures workers and shm are always released.
@@ -1259,6 +1622,8 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         self._graphed_flows = None
         self.cuda_graph = False
         self._gpu_augment = None       # frees the GPU source cache
+        if isinstance(self.net, nn.parallel.DistributedDataParallel):
+            self.net = self.net.module     # eval and save use the plain network
         if getattr(self, 'channels_last', False):
             self.net.to(memory_format=torch.contiguous_format)    # eval and saved weights: channels-first
             self.channels_last = False

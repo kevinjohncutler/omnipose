@@ -169,6 +169,10 @@ def get_arg_parser():
     training_args.add_argument("--cuda_graph", action="store_true",
                                help="Run each training step's forward, loss, and backward as a CUDA graph (NVIDIA "
                                     "GPUs), captured once per input shape. Helps most on short steps (2D, --amp).")
+    training_args.add_argument("--gpus", default=None, type=str,
+                               help="Train on several GPUs with DistributedDataParallel, one process per GPU: a "
+                                    "count (2) or device ids (0,1). --batch_size is per GPU. 1 = one GPU, no "
+                                    "automatic DataParallel.")
     training_args.add_argument("--gpu_augment", action="store_true",
                                help="Augment each batch on the GPU in the main process, batched, with the training "
                                     "images kept on the GPU; dataloader workers only fetch arrays (NVIDIA GPUs).")

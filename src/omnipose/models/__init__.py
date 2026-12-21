@@ -168,7 +168,8 @@ class OmniModel:
         self.n_gpu = torch.cuda.device_count() if (self.gpu and torch.cuda.is_available()) else 1
         if self.n_gpu > 1:
             models_logger.info(
-                f'Detected {self.n_gpu} GPU(s). DataParallel will be auto-calibrated at training time.'
+                f'Detected {self.n_gpu} GPU(s). DataParallel will be auto-calibrated at training time '
+                'unless train() gets gpus= (gpus=N trains with DistributedDataParallel) or cuda_graph.'
             )
             
             
