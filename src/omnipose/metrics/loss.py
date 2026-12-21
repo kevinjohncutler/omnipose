@@ -185,7 +185,8 @@ class AffinityLoss(torch.nn.Module):
         initial_points = torch.stack(mesh, dim = 0)
         initial_points = initial_points.repeat(init_shape).float()
 
-        coords = torch.nonzero(foreground,as_tuple=True)
+        # (an unused torch.nonzero(foreground) stood here: it synced the GPU every step and, having a
+        # data-dependent shape, blocked CUDA graph capture of the training step)
 
         # cell_px = (Ellipsis,)+coords[-self.dim:]
         # if niter is None:
