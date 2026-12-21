@@ -26,20 +26,20 @@ The main commands here are:
     points to a folder of image and label pairs. With :bash:`--look_one_level_down`, you can let :bash:`--dir` point to a folder with subfolders. This can be very useful when training on several distinct subsets of ground truth data. 
 
 :bash:`--diameter` 
-    should be set to :py:`0` (and is now :py:`0` by default) to disable rescaling. Anything else will rescale your images relative to a mean diameter of 30 (see :doc:`diameter`), such that :bash:`--diameter 15` will **upscale** your image by a factor of 2 along each axis and :bash:`--diameter 60` will likewise **downscale** by a factor of 2. If you need automatic diameter estimation, see `Diameter and the Size Model`_. 
+    should be set to :py:`0` (and is now :py:`0` by default) to disable rescaling. Any nonzero value turns rescaling on, but during training the value itself is not used: each training image is rescaled by its own measured mean cell diameter relative to the model's mean diameter of 30 (see :doc:`diameter`), which the CLI cannot change. See `Diameter and the Size Model`_. 
 
 :bash:`--nchan`, :bash:`--nclasses` 
-    define the number of image channels and the number of prediction classes. These should always be specified for **custom** models, as the defaults are `--nchan 1` (mono-channel images) and ``--nclasses 2`` (flow and distance field predictions). If you train a model with ``--nclasses 3`` (add the boundary field) or have multichannel images these will be in the model file name. Use these when running the model, too, both in CLI and in :mod:`omnipose.models.OmniModel()`. 
+    define the number of image channels and the number of prediction classes. These should always be specified for **custom** models, as the defaults are `--nchan 1` (mono-channel images) and ``--nclasses 2`` (flow and distance field predictions). If you train a model with ``--nclasses 3`` (add the boundary field) or have multichannel images these will be in the model file name. Use these when running the model, too, both in CLI and in :class:`omnipose.models.OmniModel`. 
 
 :bash:`--all_channels` 
-    tells Omnipose to use all ``nchan`` channels for segmentation. The relatively complicated :bash:`--chan` and :bash:`--chan2` settings from Cellpose are still available, but I never use them. I highly recommend preprocessing your training set to have the channels you want to use (and for evaluation, do the same preprocessing in a script/notebook). 
+    tells Omnipose to use all ``nchan`` channels for segmentation. The relatively complicated :bash:`--chan` and :bash:`--chan2` settings from Cellpose are still available for evaluation (only with :bash:`--nchan 2` and without :bash:`--all_channels`), but training ignores them, and I never use them. I highly recommend preprocessing your training set to have the channels you want to use (and for evaluation, do the same preprocessing in a script/notebook). 
 
 :bash:`--channel_axis` 
-    lets you specify where your channels are in your arrays. Conventional ordering is CYX for multichannel 2D images, 
-    so :bash:`--channel_axis` defaults to :py:`0`. RGB images will have :bash:`--channel_axis 2`. 
+    lets you specify where your channels are in your arrays. Conventional ordering is CYX for multichannel 2D images (:bash:`--channel_axis 0`). 
+    :bash:`--channel_axis` defaults to :py:`None`, which lets Omnipose detect the channel axis automatically. RGB images will have :bash:`--channel_axis 2`. 
 
 .. warning:: 
-    Paths given to :bash:`--dir` or :bash:`--test_dir` must absolute paths.
+    Paths given to :bash:`--dir` or :bash:`--test_dir` must be absolute paths.
 
 
 :header-2:`Hyperparameters`
@@ -54,7 +54,7 @@ It is best for reproducibility to explicitly choose hyperparameters at runtime r
     controls the optimizer step size. 
 
 :bash:`--batch_size` 
-    controls the number of images the network sees for each step (with the last batch being smaller if the number of images is not evenly divisible by :py:`batch_size`). A random crop is selected from each image (see :bash:`--tyx`). This means that only a portion of each image is seen during a given epoch. Smaller batches can sometimes lead to better generalization. Larger batches can lead to better stability. I have found that it does not make a very large difference in model performance, but larger batches can train faster (see :bash:`--dataparallel`). 
+    controls the number of images the network sees for each step (with the last batch being smaller if the number of images is not evenly divisible by :py:`batch_size`). A random crop is selected from each image (see :bash:`--tyx`). This means that only a portion of each image is seen during a given epoch. Smaller batches can sometimes lead to better generalization. Larger batches can lead to better stability. I have found that it does not make a very large difference in model performance, but larger batches can train faster. With more than one GPU, Omnipose turns on DataParallel automatically when a quick calibration shows it is faster than a single GPU. 
 
 :bash:`--tyx` 
     controls the crop size for selecting a sample from each training image (see :ref:`image-dimensions`). 
@@ -62,14 +62,39 @@ It is best for reproducibility to explicitly choose hyperparameters at runtime r
 :bash:`--n_epochs` 
     controls how many times the network is shown the full dataset. I usually do 4000. 
 
-:bash:`--dataloader` 
-    toggles on parallel dataloading. Preprocessing batches for training is a CPU bottleneck, but the DataParallel library helps a lot with that. Use :bash:`--num_workers` to control how many cores will participate. This is only a benefit when you have more images in your training set than cores on your machine. 
+:bash:`--num_workers` 
+    sets the number of dataloader worker processes (the CLI default, :py:`0`, prepares batches in the main process). Preprocessing batches for training is a CPU bottleneck, and parallel workers help a lot with that. This is only a benefit when you have more images in your training set than cores on your machine. 
 
 :header-2:`Model saving`
 ---------------------------
-You can choose how often to save your models with ``--save_every <n>``. This overwrites the model every time. To save a new model each ``n`` epochs, you can use ``save_each`` (useful for debugging / comparing across epochs). 
+You can choose how often to save your models with ``--save_every <n>``. This overwrites the model every time. To save a new model each ``n`` epochs, you can use ``--save_each`` (useful for debugging / comparing across epochs). 
 
     
+:header-2:`Other training flags`
+---------------------------------
+
+:bash:`--test_dir` 
+    folder of test image and label pairs (optional). 
+:bash:`--min_train_masks` 
+    minimum number of masks a training image must have to be used (default :py:`1`). The CLI only applies it with :bash:`--logits`; otherwise it passes :py:`0`. 
+:bash:`--no_save` 
+    trains without saving model checkpoints. 
+:bash:`--links` 
+    searches for and uses ``<base>_links.txt`` files for multi-label objects. 
+:bash:`--amp` 
+    uses automatic mixed precision. 
+:bash:`--affinity_field` 
+    uses the summed affinity instead of the distance field. 
+:bash:`--sym_kernels`, :bash:`--symmetry_weight` 
+    enforce symmetric convolution kernels after each optimizer step, and set the weight of the symmetry loss term (default :py:`1.0`, :py:`0` disables it). 
+:bash:`--seed`, :bash:`--deterministic` 
+    set a random seed for reproducible runs, and force deterministic GPU behavior (slower). 
+:bash:`--dim` 
+    the number of spatiotemporal dimensions of the images (default :py:`2`; see :ref:`training-3d`). 
+
+.. note:: 
+    These flags are parsed but have no effect: :bash:`--residual_on`, :bash:`--style_on`, :bash:`--concatenation`, :bash:`--kernel_size`, :bash:`--scale_factor`, :bash:`--dilation`, :bash:`--checkpoint`, :bash:`--dropout`, and :bash:`--allow_blank_masks`. Training also ignores :bash:`--chan`, :bash:`--chan2`, and :bash:`--stitch_threshold`. 
+
 :header-2:`Training data`
 -------------------------
 Your training set should consist of at least two tuples of images, labels, and (optionally) label link files. 
@@ -123,7 +148,7 @@ Microscopy images should generally be saved in a lossless format like PNG or TIF
 
 :header-3:`Image dimensions`
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-You should aim to make training images of roughly size :py:`(512,512)`. During training, the :py:`tyx` parameter (set to :py:`224,224` by default) controls the size of warped image crops in each batch shown to the network. Although the true rectangular patch selected from each image in a batch has randomly expanded or contracted dimensions (within a range :py:`0.5-1.5`), you should aim to have the `tyx` dimensions roughly half that of the images in the training set. If much smaller, then each image will not be sufficiently covered during an epoch (requiring more epochs to converge). Larger ``tyx`` will just slow down training and possibly hurt generalizability. 
+You should aim to make training images of roughly size :py:`(512,512)`. During training, the :py:`tyx` parameter (set to :py:`224,224` by default in 2D and :py:`128,128,128` in 3D) controls the size of warped image crops in each batch shown to the network. Although the true rectangular patch selected from each image in a batch has randomly expanded or contracted dimensions (each axis is scaled by a random factor that averages 1 and lies between :py:`0.5` and :py:`2` without rescaling, or between :py:`1/1.5` and :py:`1.5` with rescaling), you should aim to have the `tyx` dimensions roughly half that of the images in the training set. If much smaller, then each image will not be sufficiently covered during an epoch (requiring more epochs to converge). Larger ``tyx`` will just slow down training and possibly hurt generalizability. 
 
 If an image dimension is substantially larger than 512 px, subdivide it along that axis. For example, :py:`(2048,2048)` images should be split into 16 :py:`(512,512)` images (4 along each axis). Smaller images are far easier to annotate correctly. 
 
@@ -134,7 +159,7 @@ If your image dimensions are substantially smaller than 512 px, you can instead 
 
 :header-3:`Object density`
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-As a general rule, you want to train on images with densely packed objects. This is to balance the foreground class to the background class. In other words, we want Omnipose to focus on predicting good output in foreground regions rather than zero output in background regions. If your images have a lot of useless background, *crop out* just the denser regions. This can be done automatically if you can segment clusters/microcolonies of cells. You can use functions in :mod:`omnipose.utils` for processing a binary image into crops that you can then join into an ensemble image using a rectangle packing algorithm. Training on these images allows Omnipose to see the same number of cells but a lot faster, as it does not waste time looking at too much background. 
+As a general rule, you want to train on images with densely packed objects. This is to balance the foreground class to the background class. In other words, we want Omnipose to focus on predicting good output in foreground regions rather than zero output in background regions. If your images have a lot of useless background, *crop out* just the denser regions. This can be done automatically if you can segment clusters/microcolonies of cells: crop them out of the image and join the crops into an ensemble image using a rectangle packing algorithm. Training on these images allows Omnipose to see the same number of cells but a lot faster, as it does not waste time looking at too much background. 
 
 
 :header-3:`Ground truth quality`
@@ -162,26 +187,25 @@ You can use :bash:`--pretrained_model None` to train from scratch or :bash:`--pr
 
 .. _Diameter and the Size Model:
 
-:header-2:`Diameter and the Size Model`
----------------------------------------
+:header-2:`Diameter and rescaling`
+----------------------------------
 
 The Cellpose pretrained models are trained using resized images so that the cells have the same median diameter across all images.
 If you choose to use a pretrained model, then this fixed median diameter is used. **Omnipose models are generally not trained with rescaling.** ``cyto2_omni`` is the exception, as its images are extremely diverse in size. 
 
-If you choose to train from scratch, you can set the median diameter you want to use for rescaling with the :bash:`--diameter` flag, or set it to :py:`0` to disable rescaling. The ``cyto``, ``cyto2``, and ``cyto2_omni`` models were trained with a diameter of 30 pixels and the `nuclei` model was trained with a diameter of 17 pixels.
+If you choose to train from scratch, any nonzero :bash:`--diameter` turns on rescaling so that each image's mean cell diameter matches the model's mean diameter of 30 pixels (the value you pass is not used), and :py:`0` disables rescaling. The ``cyto``, ``cyto2``, and ``cyto2_omni`` models were trained with a diameter of 30 pixels and the `nuclei` model was trained with a diameter of 17 pixels.
 
-If your target image set varies a lot in cell diameter (i.e., the images you want to segment vary unpredictably in size), you may also want to learn a :mod:`~omnipose.models.SizeModel()` that predicts the diameter from the network style vectors. Add the flag :bash:`--train_size` and this model will be trained and saved as an 
-``*.npy`` file. **Omnipose models generally do not come with a** :mod:`~omnipose.models.SizeModel()`, with the exception of ``cyto2_omni``.
+Omnipose 2 has no ``SizeModel`` and no :bash:`--train_size` flag, so it cannot learn to predict the diameter. If your target images vary a lot in cell size, set ``diameter`` per run when you evaluate (see :doc:`settings`).
 
 
 :header-2:`Examples`
 --------------------
 
-To train on cytoplasmic images (green cyto and red nuclei) starting with a pretrained model from omnipose (cyto or nuclei):
+To train on cytoplasmic images (cyto and nuclei channels) starting with a pretrained model from omnipose (cyto or nuclei), first preprocess your images to two channels (cytoplasm first, nucleus second), because training ignores :bash:`--chan` and :bash:`--chan2`:
 
 ::
     
-    omnipose --train --dir <train_path> --pretrained_model cyto --chan 2 --chan2 1
+    omnipose --train --dir <train_path> --pretrained_model cyto --nchan 2 --all_channels
 
 You can train from scratch as well:
 
@@ -194,20 +218,22 @@ You can also specify the full path to a pretrained model to use:
 
 ::
 
-    omnipose --dir <train_path> --pretrained_model <model_path> --save_png
+    omnipose --train --dir <train_path> --pretrained_model <model_path>
 
 
 To train the ``bact_phase_omni`` model from scratch using the same parameters from the Omnipose paper, download the dataset and run
 
 ::
 
-    omnipose --train --use_gpu --dir <bacterial_dataset_directory> --mask_filter _masks \ 
-             --n_epochs 4000 --pretrained_model None --learning_rate 0.1 --diameter 0 \ 
+    omnipose --train --use_gpu --dir <bacterial_dataset_directory> --mask_filter _masks \
+             --n_epochs 4000 --pretrained_model None --learning_rate 0.1 --diameter 0 \
              --batch_size 16  --RAdam --nclasses 3
+
+.. _training-3d:
 
 :header-2:`Training 3D models`
 ------------------------------
 
 .. include:: ../README.rst
-   :start-after: .. _3d-omnipose:
+   :start-after: .. 3d_omnipose_body
    :end-before: .. _3d_omnipose_stop:

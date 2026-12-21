@@ -85,8 +85,11 @@ def train(self, train_data, train_labels, train_links=None,
         channels: list of ints (default, None)
             channels to use for training
 
+        channel_axis: int (default, 0)
+            axis of the image arrays that holds the channels
+
         normalize: bool (default, True)
-            normalize data so 0.0=1st percentile and 1.0=99th percentile of image intensities in each channel
+            normalize data so 0.0=0.01st percentile and 1.0=99.99th percentile of image intensities in each channel
 
         save_path: string (default, None)
             where to save trained model, if None it is not saved
@@ -109,13 +112,17 @@ def train(self, train_data, train_labels, train_links=None,
             number of tyx-sized patches to run simultaneously on the GPU
             (can make smaller or bigger depending on GPU memory usage)
 
+        num_workers: int (optional, default -1)
+            number of dataloader workers; -1 picks a number automatically
+            (workers when a GPU is available, none otherwise)
+
         nimg_per_epoch: int (optional, default None)
             minimum number of images to train on per epoch, 
             with a small training set (< 8 images) it may help to set to 8
 
         do_rescale: bool (default, True)
             whether or not to rescale images to diam_mean during training, 
-            if True it assumes you will fit a size model after training or resize your images accordingly,
+            if True it assumes you will resize your images accordingly at evaluation,
             if False it will try to train the model to be scale-invariant (works worse)
 
         min_train_masks: int (default, 5)
@@ -124,7 +131,7 @@ def train(self, train_data, train_labels, train_links=None,
         netstr: str (default, None)
             name of network, otherwise saved with name as params + training start time
             
-        tyx: int, tuple (default, 224x224 in 2D)
+        tyx: int, tuple (default, 224x224 in 2D, 128x128x128 in 3D)
             size of image patches used for training
 
         cuda_graph: bool (default, False)

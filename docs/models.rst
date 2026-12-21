@@ -15,7 +15,7 @@ See the table below for named models and their corresponding ``nchan``, ``nclass
 
 .. _pretrained-models:
 
-:header-3:`Pretrained models`
+:header-2:`Pretrained models`
 -----------------------------
 .. list-table:: 
     :header-rows: 1
@@ -40,17 +40,44 @@ See the table below for named models and their corresponding ``nchan``, ``nclass
         - 2
         - 3
         - 2
-    *   - ``plant_omni``
+    *   - ``worm_bact_omni``
         - 2
+        - 3
+        - 2
+    *   - ``worm_high_res_omni``
+        - 2
+        - 3
+        - 2
+    *   - ``plant_omni``
+        - 1
         - 3
         - 3
     *   - ``bact_phase_affinity``
         - 1
         - 2
         - 2
+    *   - ``bact_phase_cp``
+        - 2
+        - 2
+        - 2
+    *   - ``bact_fluor_cp``
+        - 2
+        - 2
+        - 2
+    *   - ``plant_cp``
+        - 2
+        - 2
+        - 2
+    *   - ``worm_cp``
+        - 2
+        - 2
+        - 2
 
 
-Cellpose models all have :py:`nchan=2`, :py:`nclasses=2`, and :py:`dim=2` (3D Cellpose uses 2D models to approximate 3D output). This means that if you wanted to, you could train an Omnipose model based on a Cellpose model using these hyperparameters (see :ref:`transfer-learning`). 
+.. note:: 
+    Loading a model by name sets ``nchan`` (for the two-channel models) and ``nclasses``, but not ``dim``. Pass :py:`dim=3` (or :bash:`--dim 3`) when you use ``plant_omni``. 
+
+The Cellpose models (``cyto``, ``nuclei``, and ``cyto2``) all have :py:`nchan=2`, :py:`nclasses=2`, and :py:`dim=2` (3D Cellpose uses 2D models to approximate 3D output). This means that if you wanted to, you could train an Omnipose model based on a Cellpose model using these hyperparameters (see :ref:`transfer-learning`). 
 
 
 

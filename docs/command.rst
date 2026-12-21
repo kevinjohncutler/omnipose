@@ -9,7 +9,7 @@ The command line allows batch processing and easy integration into
 downstream analysis pipelines like SuperSegger, Morphometrics, MicrobeJ,
 CellTool, and many others (any program that takes images and labels in
 directories). See :doc:`settings` for an introduction to the
-settings. The command line interface accepts parameters from
+settings. The command line interface accepts a subset of the parameters from
 :mod:`omnipose.models` for evaluation and from
 :mod:`omnipose.io` for finding files and saving output.
 
@@ -18,22 +18,26 @@ settings. The command line interface accepts parameters from
 
 Run ``omnipose [arguments]`` and specify the arguments as follows. For
 instance, to run on a folder with images where cytoplasm is green and
-nucleus is blue and save the output as a png (using default diameter
-30):
+nucleus is blue and save the output as a png (the default ``--diameter 0``
+does not rescale the images; set ``--diameter`` to your cell diameter in
+pixels to rescale them to the model's 30 px):
 
 .. code-block:: 
 
-    omnipose --dir <img_dir> --pretrained_model cyto --chan 2 --chan2 3 --save_png
+    omnipose --dir <img_dir> --pretrained_model cyto --nchan 2 --chan 2 --chan2 3 --save_png
+
+The CLI only applies ``--chan`` and ``--chan2`` when you also pass ``--nchan 2``
+(and not ``--all_channels``).
 
 
 To do the same segmentation as in
 :doc:`mono_channel_bact.ipynb <examples/mono_channel_bact>`, and
-save TIF masks (this turns off cp_output PNGs) to folders along with
-flows and outlines, run:
+save TIF masks (without ``--save_png``, no cp_output PNGs are made) to folders along with
+flows, run:
 
 .. code-block:: 
 
-    omnipose --dir <img_dir> --use_gpu --pretrained_model bact_phase_omni \ 
+    omnipose --dir <img_dir> --use_gpu --pretrained_model bact_phase_omni \
              --save_flows  --save_tif --in_folders 
 
 
@@ -52,12 +56,12 @@ There are some optional settings you should consider:
 
 .. code-block:: 
 
-    --dir_above --in_folders --save_tifs --save_flows --save_ncolor --no_npy 
+    --dir_above --in_folders --save_tif --save_flows --save_ncolor --no_npy 
 
 
 The ``--no_npy`` command just gets rid of the ``.npy`` output that many
-users do not need. ``--save_tifs``, as an alternative to
-``--save_pngs``, does not save the four-panel plot output (that can take
+users do not need. ``--save_tif``, as an alternative to
+``--save_png``, does not save the four-panel plot output (that can take
 up a lot of space).
 I want a whole folder of easy-to-visualize segmentation results and
 ``--save_flows`` when I want to debug them. These are also nice to have
@@ -68,21 +72,33 @@ you want for editing in Photoshop).
 
 Most of all, ``--in_folders`` is something I always use so that these
 various outputs do not clutter up the image directory (``/image01.png``,
-``/image01_masks.tif``, ``/image01_flows.tif``\ …) and instead dumps all
-the masks into a ``/masks`` folder, flows into ``flows``, N-color masks
-into ``/ncolor``, outlines into ``/outlines``, and so on. Without the
+``/image01_cp_masks.tif``, ``/image01_flows.tif``\ …) and instead dumps all
+the masks into a ``/masks`` folder, flows into ``/flows``, N-color masks
+into ``/ncolor_masks``, and the four-panel plots into ``/cp_output``. Without the
 ``--dir_above`` command, these are inside the image directory.
 ``--dir_above`` will put those folders one directory above, parallel to
 the image directory, which is what I like and what
 `SuperSegger <https://github.com/tlo-bot/supersegger-omnipose>`__
 expects.
 
-``flow_threshold 0`` is a very good idea if you have a lot of large
+``--flow_threshold 0`` is a very good idea if you have a lot of large
 images and do not need that cleanup step. Settings like
 ``--mask_threshold 0.3`` (0 is the default) can also be relevant. The
-The GUI will automatically generate the parameters you need to
+GUI will automatically generate the parameters you need to
 recapitulate your results in CLI (just in notebook formatting for now -
 you will need to format those parameters according to these examples).
+
+Other evaluation flags worth knowing: ``--affinity_seg`` (affinity segmentation),
+``--cluster`` (DBSCAN clustering, reduces oversegmentation of thin features),
+``--no_suppress`` (turns off the Euler integration suppression), ``--min_size`` and
+``--max_size`` (mask size limits), ``--exclude_on_edges`` (drops masks that touch the
+image edges), ``--savedir`` (output folder), ``--transparency`` (flows with a
+transparent background), ``--seed`` (random seed), ``--z_axis`` (Z axis of the image),
+and ``--dim`` (number of spatial dimensions of the model).
+
+The GUI has its own flags (``--server``, ``--host``, ``--port``, and others), which are
+not part of the options listed in :doc:`CLI <cli>`. For example, run the GUI server
+headless for remote use with ``omnipose --server --host 0.0.0.0 --port 8765``.
 
 :header-2:`All options`
 -----------------------

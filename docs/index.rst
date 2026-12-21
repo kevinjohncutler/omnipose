@@ -13,7 +13,7 @@ Project structure
 
 See :doc:`api/index` for the module layout and entry points.
 
-Here we provide documentation for Omnirefactor. Please note this documentation is actively in development.
+Here we provide documentation for Omnipose 2. Please note this documentation is actively in development.
 For support, submit an `issue`_ on the Omnipose repo. For more on the workings of Omnipose, check out our
 `twitter`_ thread and read the `paper`_.
 
