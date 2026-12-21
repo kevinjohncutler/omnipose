@@ -198,6 +198,16 @@ class train_set(torch.utils.data.Dataset):
         if isinstance(inds, int):
             inds = [inds]
 
+        if getattr(self, 'raw_fetch', False):
+            # gpu_augment: the training loop augments on the GPU (augment_gpu.BatchedAugment), which keeps the
+            # sources resident there. Only lazy (file-backed) datasets read arrays here, where a worker helps;
+            # otherwise the main process fetches the few images not cached yet itself.
+            links = [self.links[idx] for idx in inds]
+            if self.image_paths is not None:
+                images, labels = self._get_batch_arrays(inds)
+                return images, labels, links, inds
+            return None, None, links, inds
+
         if self.timing:
             tic = time.time()
 

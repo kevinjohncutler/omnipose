@@ -165,6 +165,9 @@ def get_arg_parser():
     training_args.add_argument("--cuda_graph", action="store_true",
                                help="Run each training step's forward, loss, and backward as a CUDA graph (NVIDIA "
                                     "GPUs), captured once per input shape. Helps most on short steps (2D, --amp).")
+    training_args.add_argument("--gpu_augment", action="store_true",
+                               help="Augment each batch on the GPU in the main process, batched, with the training "
+                                    "images kept on the GPU; dataloader workers only fetch arrays (NVIDIA GPUs).")
     training_args.add_argument("--sym_kernels", action="store_true",
                                help="Enforce symmetric convolution kernels after each optimizer step.")
     training_args.add_argument("--symmetry_weight", default=1.0, type=float,
