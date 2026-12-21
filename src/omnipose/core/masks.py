@@ -22,8 +22,15 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                   interp=True, cluster=False, affinity_seg=False, do_3D=False,
                   min_size=None, max_size=None, hole_size=None, omni=True,
                   calc_trace=False, verbose=False, use_gpu=False, device=None, nclasses=2,
-                  dim=2, eps=None, flow_factor=6, debug=False, override=False, suppress=None, despur=False):
-    """Compute masks using dynamics from dP, dist, and boundary outputs."""
+                  dim=2, eps=None, flow_factor=6, debug=False, override=False, suppress=None, despur=False,
+                  connectivity=None):
+    """Compute masks using dynamics from dP, dist, and boundary outputs.
+
+    connectivity: int, 1 to dim (optional)
+        which converged pixels count as touching when they are grouped into masks, as in
+        skimage.measure.label: 1 joins only pixels that share an edge (2D) or a face (3D),
+        dim (the default, None) also joins diagonal neighbors.
+    """
 
     pad = 0
     if do_3D:
@@ -253,6 +260,7 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
             if omni or override:
                 steps, inds, idx, fact, sign = utils.kernel_setup(dim)
                 labels, _ = get_masks(p, bd_pad, dt_pad, iscell_pad, coords, nclasses, cluster=cluster,
+                                      connectivity=connectivity,
                                       diam_threshold=diam_threshold, verbose=verbose,
                                       eps=eps)
                 affinity_graph = None
@@ -355,7 +363,7 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
 
 
 def get_masks(p, bd, dist, mask, inds, nclasses=2, cluster=False,
-              diam_threshold=12., eps=None, min_samples=5, verbose=False):
+              diam_threshold=12., eps=None, min_samples=5, verbose=False, connectivity=None):
     """Omnipose mask recontruction algorithm."""
     if nclasses > 1:
         dt = np.abs(dist[mask])
@@ -434,7 +442,14 @@ def get_masks(p, bd, dist, mask, inds, nclasses=2, cluster=False,
 
         skelmask[border_mask] = border_px[border_mask]
 
-        cnct = skelmask.ndim
+        # Default: full connectivity in every dimension (a diagonal skeleton is only 8-connected in 2D).
+        # Face connectivity (1) in 3D helps only on perfect fields of cells pressed flat together
+        # (v5 sim: JI 0.96 vs 0.92 at IoU 0.8). On real network output it splits patchy convergence
+        # clouds: docs plant volume JI 0.217 vs 0.268 (plant_omni) and 0.229 vs 0.344 (plant_cp) at
+        # IoU 0.8, and no change on the simulated test sets.
+        if connectivity is None:
+            connectivity = skelmask.ndim
+        cnct = int(np.clip(connectivity, 1, skelmask.ndim))
         labels = measure.label(skelmask, connectivity=cnct)
         mask[cell_px] = labels[new_px]
 

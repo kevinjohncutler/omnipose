@@ -133,6 +133,7 @@ def _run_evaluation(args) -> None:
             flow_threshold=args.flow_threshold,
             mask_threshold=args.mask_threshold,
             niter=args.niter,
+            connectivity=args.connectivity,
             diam_threshold=args.diam_threshold,
             invert=args.invert,
             batch_size=args.batch_size,
