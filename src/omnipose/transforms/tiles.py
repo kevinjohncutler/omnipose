@@ -181,11 +181,10 @@ def make_tiles_ND(imgi, bsize=224, augment=False, tile_overlap=0.1,
         if return_tiles:
             IMG = module.stack([imgi[(Ellipsis,)+slc] for slc in subs])
             if normalize:
-                omnipose_logger.info('[Tile] Now normalizing each tile separately.')
+                omnipose_logger.debug('[Tile] Now normalizing each tile separately.')  # per call, so once per slice in 3D
                 IMG = normalize99(IMG,dim=0)
             else:
-                omnipose_logger.info('[Tile] Rescaling stack as a whole.')
-                IMG = rescale(IMG) # why not use percentile?
+                pass  # caller already normalized; a min-max rescale per call is not a no-op
         else:
             IMG = None
                 

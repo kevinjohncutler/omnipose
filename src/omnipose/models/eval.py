@@ -241,7 +241,7 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
 
             yf, _ = self._run_3D(img, rsz=rescale_factor, anisotropy=anisotropy,
                                   net_avg=net_avg, augment=augment, tile=tile,
-                                  tile_overlap=tile_overlap)
+                                  tile_overlap=tile_overlap, normalize=False)  # normalized above
 
             cellprob_i = np.sum([yf[k][self.dim] for k in range(3)], axis=0) / 3
             bd_i = (np.sum([yf[k][self.dim + 1] for k in range(3)], axis=0) / 3
@@ -288,6 +288,11 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
                                            channel_axis=channel_axis, z_axis=z_axis,
                                            do_3D=False, normalize=False, invert=False,
                                            nchan=self.nchan, dim=self.dim, omni=omni)
+            # Normalize before EvalSet pads the image: percentiles taken over the
+            # reflect padding differ (3D example: the input came out scaled by 0.966).
+            if normalize or invert:
+                img = transforms.normalize_img(img if img.ndim > self.dim else img[..., None],
+                                               axis=-1, invert=invert, omni=omni)
             # Ensure (C, *spatial) for EvalSet
             img = img[np.newaxis] if img.ndim == self.dim else np.moveaxis(img, -1, 0)
             converted.append(img)
@@ -320,7 +325,8 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
     progress_bar = tqdm(total=len(x), disable=not show_progress)
     for batch, inds, subs in x.iter_batches():
         batch = batch.float()
-        if normalize or invert:
+        if (normalize or invert) and is_dataset:
+            # User-passed datasets are normalized here, per batch (arrays were normalized above).
             # Move channel axis to last for normalize_img(axis=-1); then move it back.
             # ``moveaxis`` is rank-agnostic (works for 2D batches (B,C,H,W) and
             # 3D batches (B,C,D,H,W) alike).
@@ -370,7 +376,10 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
         # and compute_masks is requested. Passes pre-computed iscell + p into compute_masks,
         # skipping the per-image CPU follow_flows call inside it.
         _shapes = [yf_i.shape[1:] for yf_i in yf_list]
-        _gpu_batch = compute_masks and len(set(_shapes)) == 1
+        # Only in 2D with the default niter: this path does not apply the user's niter,
+        # flow_factor, or div_rescale, which compute_masks does (3D example: 37 masks vs 113).
+        _gpu_batch = (compute_masks and len(set(_shapes)) == 1
+                      and self.dim == 2 and _mask_kw.get("niter") is None)
         _pre = {}  # i → (iscell_np, p_np)
 
         # Resolve suppress: match compute_masks default (True for omni)
