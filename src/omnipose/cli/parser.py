@@ -173,8 +173,9 @@ def get_arg_parser():
                                     "images kept on the GPU; dataloader workers only fetch arrays (NVIDIA GPUs).")
     training_args.add_argument("--sym_kernels", action="store_true",
                                help="Enforce symmetric convolution kernels after each optimizer step.")
-    training_args.add_argument("--symmetry_weight", default=1.0, type=float,
-                               help="Weight for symmetry loss term. Set 0 to disable.")
+    training_args.add_argument("--symmetry_weight", default=0.0, type=float,
+                               help="Flip-consistency penalty: any value above 0 turns on extra flipped forward passes "
+                                    "each step (about 40%% of the step time); 0 (default) relies on augmentation alone.")
     training_args.add_argument("--affinity_field", action="store_true",
                                help="Use summed affinity instead of distance field.")
     training_args.add_argument("--graph_aug", action="store_true",
