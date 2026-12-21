@@ -206,6 +206,17 @@ class train_set(torch.utils.data.Dataset):
 
         batch_images, batch_labels_raw = self._get_batch_arrays(inds)
 
+        # Whole-image constants (min/max, foreground, intensity-level count) are
+        # the same for every crop of an image: compute them once per index and
+        # reuse them (per process, so each DataLoader worker keeps its own).
+        cache = self.__dict__.setdefault('_aug_stats', {})
+        stats = []
+        for idx, img_i, lbl_i in zip(inds, batch_images, batch_labels_raw):
+            st = cache.get(idx)
+            if st is None:
+                st = cache[idx] = augment_stats(img_i, lbl_i)
+            stats.append(st)
+
         # Workers must not init CUDA/MPS — use CPU augmentation in workers,
         # GPU grid_sample in the main process only.
         in_worker = torch.utils.data.get_worker_info() is not None
@@ -223,6 +234,7 @@ class train_set(torch.utils.data.Dataset):
             nchan=self.nchan,
             allow_blank_masks=self.allow_blank_masks,
             device=aug_device,
+            stats=stats,
         )
         if self.timing:
             print(f'augmentation: {time.time() - tic:.2f}s')
