@@ -532,11 +532,11 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
             _lbl_arrays = [_imread(p) for p in train_labels]
         else:
             _lbl_arrays = train_labels
-        diam_train = np.array([core.diam.diameters(_lbl_arrays[k], omni=self.omni)
+        diam_train = np.array([core.diam.diameters(_lbl_arrays[k])
                                for k in range(len(_lbl_arrays))])
         diam_train[diam_train<5] = 5.
         if test_data is not None:
-            diam_test = np.array([core.diam.diameters(test_labels[k],omni=self.omni)
+            diam_test = np.array([core.diam.diameters(test_labels[k])
                                   for k in range(len(test_labels))])
             diam_test[diam_test<5] = 5.
         scale_range = 1.5
