@@ -51,6 +51,7 @@ import torch.nn.functional as F
 from .. import utils
 from ..utils import Result
 from .affinity import compute_affinity_gpu, affinity_to_boundary_gpu
+from . import graph_triton as _gt      # the heavy steps below as kernels for NVIDIA and Apple GPUs; same results, torch otherwise
 
 STEPS = [tuple(int(v) for v in s) for s in utils.kernel_setup(2)[0]]    # 9 steps, center at index 4
 CENTER = STEPS.index((0, 0))
@@ -288,12 +289,14 @@ def _local9(words: torch.Tensor, K: int) -> torch.Tensor:
     return out.to(torch.int32)
 
 
-def _vote(words, base, hh, ww, uy, ux, pads, K, thresh=None, coords=False):
+def _vote(words, base, hh, ww, uy, ux, pads, K, thresh=None, coords=False, local=None):
     """The vote for a whole batch in one pass. words (nw, N): the reach words of every crop's source window, flattened and laid
     end to end; base, hh, ww (B, 1, 1) long: where each window starts and its shape; uy, ux (B, H, W) float: source coordinates
     in window pixels; pads: one padding name per crop. Returns Rp (B, nw, H, W), yp, xp (B, H, W) int32, and with ``coords``
-    also uy, ux (B, H, W) float32: the sampling points in the same window coordinates as yp, xp (padding applied)."""
-    dev = words.device; c = _const(dev); nw = words.shape[0]; B, H, W = uy.shape
+    also uy, ux (B, H, W) float32: the sampling points in the same window coordinates as yp, xp (padding applied).
+    With ``local`` (N,), the precomputed ``_local9`` of every pixel, words is laid out (N, nw) instead: the sources stay on the
+    device across batches (``augment_gpu.GpuSourceCache``) and only the sampled pixels are read."""
+    dev = words.device; c = _const(dev); nw = words.shape[0 if local is None else 1]; B, H, W = uy.shape
     thresh = VOTE_THRESHOLD if thresh is None else thresh
     codes = [_PAD_CODE[p] for p in pads]
     if any(codes):                      # bring coordinates into the window the way the sampler's padding does
@@ -306,23 +309,28 @@ def _vote(words, base, hh, ww, uy, ux, pads, K, thresh=None, coords=False):
                 v = torch.where(code == 2, r, v)
             out.append(v)
         uy, ux = out
+    if local is not None and _gt.usable(words) and uy.dtype == torch.float32:
+        out = _gt.vote(words, local, base, hh, ww, uy, ux, _VOTE, thresh - 1e-6)
+        return out + (uy, ux) if coords else out
     y0 = torch.floor(uy); x0 = torch.floor(ux); fy = (uy - y0).float(); fx = (ux - x0).float(); y0 = y0.long(); x0 = x0.long()
     Y = torch.stack([y0, y0 + 1]); X = torch.stack([x0, x0 + 1]); zero = torch.zeros_like(hh)
     Yc = torch.minimum(torch.maximum(Y, zero), hh - 1); Xc = torch.minimum(torch.maximum(X, zero), ww - 1)
     valid = ((Yc == Y).unsqueeze(1) & (Xc == X).unsqueeze(0)).reshape(4, B, H, W)                # False: that corner is outside the window
     lin = (base + Yc.unsqueeze(1) * ww + Xc.unsqueeze(0)).reshape(4, B, H, W)
-    a = _local9(words, K)[lin.reshape(-1)].view(4, B, H, W) * valid
+    a = (_local9(words, K) if local is None else local)[lin.reshape(-1)].view(4, B, H, W).to(torch.int32) * valid
     f = (a >> 4) & 1
     e = ((a[c["J"]] >> c["S"]) & 1) & f[c["Kk"]]
     code = (f * c["Wf"]).sum(0) + (e * c["We"]).sum(0)
     mem = c["lut"][code.long().reshape(-1)].view(B, H, W, 4, 4)
     wt = (torch.stack([1 - fy, fy]).unsqueeze(1) * torch.stack([1 - fx, fx]).unsqueeze(0)).reshape(4, B, H, W).permute(1, 2, 3, 0)
-    group = (mem * wt.unsqueeze(-2)).sum(-1)                         # weight of each corner's group (0 for a background corner)
+    add4 = lambda v: v[..., 0] + v[..., 1] + v[..., 2] + v[..., 3]    # fixed order: the Triton kernel adds the same way
+    group = add4(mem * wt.unsqueeze(-2))                             # weight of each corner's group (0 for a background corner)
     own = wt * mem.diagonal(dim1=-2, dim2=-1)                        # a corner's own weight if it is foreground
     j = (group + 1e-3 * own + c["tie"]).argmax(-1)                   # heaviest group, then its heaviest corner, then the first corner
-    fg = own.sum(-1) >= thresh - 1e-6
+    fg = add4(own) >= thresh - 1e-6
     pick = lin.gather(0, j.unsqueeze(0))[0]
-    Rp = words[:, pick.reshape(-1)].view(nw, B, H, W).permute(1, 0, 2, 3) * fg.unsqueeze(1)
+    if local is None: Rp = words[:, pick.reshape(-1)].view(nw, B, H, W).permute(1, 0, 2, 3) * fg.unsqueeze(1)
+    else: Rp = words[pick.reshape(-1)].view(B, H, W, nw).permute(0, 3, 1, 2).contiguous() * fg.unsqueeze(1)
     loc = pick - base; yp = loc // ww
     out = (Rp, yp.to(torch.int32), (loc - yp * ww).to(torch.int32))
     return out + (uy.float(), ux.float()) if coords else out
@@ -454,6 +462,33 @@ class GraphSources:
     def __len__(self):
         return len(self.Rp)
 
+    def sources(self):
+        return self
+
+
+class SourceBatch:
+    """A batch of crops of images whose graphs are on the GPU: the original graphs and where each output pixel samples them.
+    Nothing has been resampled yet; ``resample_graph`` turns this into the finished graph in one operation.
+    words (N, nw) int64, local (N,) int16: every source image's reach words and their 3 x 3 centers, end to end; base, hh, ww
+    (B, 1, 1): where each crop's source starts, and its shape; uy, ux (B, H, W): sampling points, padding applied."""
+
+    def __init__(self, words, local, base, hh, ww, uy, ux, K):
+        self.words, self.local, self.K = words, local, int(K); self.points = (base, hh, ww, uy, ux)
+
+    def __len__(self):
+        return len(self.points[3])
+
+    def to(self, device):
+        """The sources stay where they are: this batch is only ever used on the device that holds them."""
+        if self.words.device.type != torch.device(device).type:
+            raise ValueError(f"the source graphs are on {self.words.device}, not on {device}")
+        return self
+
+    def sources(self):
+        """The coverage vote alone, as a ``GraphSources`` (tests, figures, and the cleanups kept for comparison)."""
+        base, hh, ww, uy, ux = self.points
+        return GraphSources._from_vote(_vote(self.words, base, hh, ww, uy, ux, ["zeros"] * len(self), self.K, coords=True, local=self.local), self.K)
+
 
 # ----------------------------------------------------------------------------- per batch
 _FWD = [k for k in NB if k > CENTER]                  # (0, 1), (1, -1), (1, 0), (1, 1): one direction of every pair
@@ -508,6 +543,7 @@ def warp_affinity(Rp: torch.Tensor, yp: torch.Tensor, xp: torch.Tensor, K: int):
     A neighbor outside the frame is clamped per axis (replicate), exactly as compute_affinity_gpu treats one crop.
     (``_assemble(*_forward_edges(...))`` gives the same graph from four directions; it is not faster for a plain read, but
     ``block_rule`` works on the four forward planes.)"""
+    if _gt.usable(Rp): return _gt.warp_affinity(Rp, yp, xp, K)
     B, nw, H, W = Rp.shape; W2 = 2 * K + 1; cb = K * W2 + K; dev = Rp.device
     fg = ((Rp[:, cb // BITS_PER_WORD] >> (cb % BITS_PER_WORD)) & 1).bool()
     aff = torch.zeros((9, B, H, W), dtype=torch.bool, device=dev)
@@ -517,8 +553,8 @@ def warp_affinity(Rp: torch.Tensor, yp: torch.Tensor, xp: torch.Tensor, K: int):
         iy = (ar_y + dy).clamp_(0, H - 1); ix = (ar_x + dx).clamp_(0, W - 1)
         oy = yp.index_select(1, iy).index_select(2, ix) - yp; ox = xp.index_select(1, iy).index_select(2, ix) - xp
         ok = (oy.abs() <= K) & (ox.abs() <= K)
-        bit = ((oy + K) * W2 + (ox + K)).clamp_(0, W2 * W2 - 1).long()
-        word = Rp[:, 0] if nw == 1 else Rp.gather(1, (bit // BITS_PER_WORD).unsqueeze(1)).squeeze(1)
+        bit = ((oy + K) * W2 + (ox + K)).clamp_(0, W2 * W2 - 1); word = Rp[:, 0]
+        for q in range(1, nw): word = torch.where(bit >= q * BITS_PER_WORD, Rp[:, q], word)
         aff[k] = ((word >> (bit % BITS_PER_WORD)) & 1).bool() & ok & fg.index_select(1, iy).index_select(2, ix)
     return aff, fg
 
@@ -822,10 +858,11 @@ def _groups_around(aff, fg):
     def edge(i, j):
         (ay, ax), (by, bx) = _RING[i], _RING[j]; return c[i] & c[j] & _at(aff[k((by - ay, bx - ax))], ay, ax)
     link = [edge(i, (i + 1) % 8) for i in range(8)]; chord = {j: edge(j, (j + 2) % 8) for j in (1, 3, 5, 7)}
-    V = sum(x.int() for x in c); E = sum(x.int() for x in link) + sum(x.int() for x in chord.values())
-    T = sum((link[j] & link[(j + 1) % 8] & chord[j]).int() for j in (1, 3, 5, 7))
+    i8 = lambda v: v.to(torch.int8)
+    V = sum(i8(x) for x in c); E = sum(i8(x) for x in link) + sum(i8(x) for x in chord.values())
+    T = sum(i8(link[j] & link[(j + 1) % 8] & chord[j]) for j in (1, 3, 5, 7))
     A = (chord[1] | (link[1] & link[2])) & (chord[3] | (link[3] & link[4])) & (chord[5] | (link[5] & link[6])) & (chord[7] | (link[7] & link[0]))
-    return V - E + T + A.int(), c
+    return V - E + T + i8(A), c
 
 
 def spurs_and_bridges(aff, fg):
@@ -838,11 +875,12 @@ def spurs_and_bridges(aff, fg):
 def _flags(aff, fg):
     """Spurs, bridges, and the ring masks. Neighbors outside the frame count as copies of the pixel on the frame (the
     clamped lookup ``warp_affinity`` and the flow solver use), so a cell that runs off the edge of the crop is not flagged
-    there: past the frame it continues, and the targets treat it that way."""
+    there: past the frame it continues, and the targets treat it that way. (Triton: the ring masks come packed in one uint8.)"""
+    if _gt.usable(fg): return _gt.flags(aff, fg)
     B, H, W = fg.shape; dev = fg.device
     iy = torch.arange(-1, H + 1, device=dev).clamp_(0, H - 1); ix = torch.arange(-1, W + 1, device=dev).clamp_(0, W - 1)
     fgp = fg.index_select(1, iy).index_select(2, ix); affp = aff.index_select(2, iy).index_select(3, ix)
-    face = sum((affp[STEPS.index(d)] & _at(fgp, *d)).int() for d in _FACE)
+    face = sum((affp[STEPS.index(d)] & _at(fgp, *d)).to(torch.int8) for d in _FACE)
     C, c = _groups_around(affp, fgp)
     crop = lambda t: t[..., 1:-1, 1:-1]
     return crop(fgp & (face < 2)), crop(fgp & (C >= 2)), [crop(ci) for ci in c]
@@ -862,7 +900,9 @@ def _cand_tables(dev):
         _cand_const[key] = dict(RY=t([s_[0] for s_ in _RING]), RX=t([s_[1] for s_ in _RING]), RK=t([STEPS.index(s_) for s_ in _RING]),
                                 PI=t([i for i, _ in pairs]), PJ=t([j for _, j in pairs]),
                                 PK=t([STEPS.index((_RING[j][0] - _RING[i][0], _RING[j][1] - _RING[i][1])) for i, j in pairs]),
-                                ADJ=t(adj), ADJOK=t(adj_ok), IDX=torch.arange(8, device=dev), CARD=(torch.arange(8, device=dev) % 2 == 1))
+                                ADJ=t(adj), ADJOK=t(adj_ok), IDX=torch.arange(8, device=dev), CARD=(torch.arange(8, device=dev) % 2 == 1),
+                                BITS=torch.arange(20, device=dev), SY=t([d[0] for d in STEPS]), SX=t([d[1] for d in STEPS]), NB=t(NB),
+                                CY=t([0, 0, 1, 1]), CX=t([0, 1, 0, 1]))
     return _cand_const[key]
 
 
@@ -907,11 +947,12 @@ def _cover_at(Rp, yp, xp, uy, ux, K, b, y, x, my, mx):
     pixels around the new pixel's sampling point that the source pixel of (b, y, x) reaches in the source graph.
     Index arrays of any (matching) shape."""
     vy, vx = uy[b, my, mx], ux[b, my, mx]; y0 = torch.floor(vy); x0 = torch.floor(vx); fy = vy - y0; fx = vx - x0
-    oy = (y0.long() - yp[b, y, x].long()).unsqueeze(-1) + torch.tensor([0, 0, 1, 1], device=vy.device)
-    ox = (x0.long() - xp[b, y, x].long()).unsqueeze(-1) + torch.tensor([0, 1, 0, 1], device=vy.device)
+    oy = (y0.long() - yp[b, y, x].long()).unsqueeze(-1) + _cand_tables(vy.device)["CY"]
+    ox = (x0.long() - xp[b, y, x].long()).unsqueeze(-1) + _cand_tables(vy.device)["CX"]
     R = Rp.permute(0, 2, 3, 1)[b, y, x].unsqueeze(-2).expand(*oy.shape, Rp.shape[1])           # (..., 4, nw)
     wt = torch.stack([(1 - fy) * (1 - fx), (1 - fy) * fx, fy * (1 - fx), fy * fx], -1)
-    return (wt * _reach_bit(R, oy, ox, K)).sum(-1)
+    v = wt * _reach_bit(R, oy, ox, K)
+    return v[..., 0] + v[..., 1] + v[..., 2] + v[..., 3]                                       # fixed order: same bits as _cover_ring
 
 
 def _refresh_exact(aff, fg, Rp, yp, xp, K, b, y, x):
@@ -920,9 +961,9 @@ def _refresh_exact(aff, fg, Rp, yp, xp, K, b, y, x):
     B, nw, H, W = Rp.shape; W2 = 2 * K + 1; cb = K * W2 + K; dev = Rp.device
     if not b.numel(): return aff, fg
     fg[b, y, x] = ((Rp[b, cb // BITS_PER_WORD, y, x] >> (cb % BITS_PER_WORD)) & 1).bool()
-    ks = torch.tensor(NB, device=dev).view(8, 1); b8 = b[None]
-    qy = (y[None] + torch.tensor([STEPS[k][0] for k in NB], device=dev).view(8, 1)).clamp_(0, H - 1)
-    qx = (x[None] + torch.tensor([STEPS[k][1] for k in NB], device=dev).view(8, 1)).clamp_(0, W - 1)
+    c = _cand_tables(dev); ks = c["NB"].view(8, 1); b8 = b[None]
+    qy = (y[None] + c["SY"][c["NB"]].view(8, 1)).clamp_(0, H - 1)
+    qx = (x[None] + c["SX"][c["NB"]].view(8, 1)).clamp_(0, W - 1)
     v = _reach_bit(Rp[b, :, y, x].unsqueeze(0).expand(8, -1, -1), (yp[b8, qy, qx] - yp[b, y, x]).long(), (xp[b8, qy, qx] - xp[b, y, x]).long(), K) & fg[b8, qy, qx]
     aff[ks, b8, y, x] = v & fg[b, y, x]
     return aff, fg
@@ -937,12 +978,51 @@ def _around(b, y, x, H, W):
 
 def _erase(aff, fg, Rp, gone):
     """Remove pixels with all their connections (dense; clamped lookups at the frame edge, as ``warp_affinity``)."""
+    if _gt.usable(fg) and Rp.is_contiguous(): return _gt.erase(aff, fg, Rp, gone)
     B, H, W = fg.shape; dev = fg.device
     iy = torch.arange(-1, H + 1, device=dev).clamp_(0, H - 1); ix = torch.arange(-1, W + 1, device=dev).clamp_(0, W - 1)
     gp = gone.index_select(1, iy).index_select(2, ix)
     to_gone = torch.stack([gp[:, 1 + STEPS[k][0]:1 + STEPS[k][0] + H, 1 + STEPS[k][1]:1 + STEPS[k][1] + W] for k in range(9)])
     Rp *= (~gone).unsqueeze(1)
     return aff & ~gone.unsqueeze(0) & ~to_gone, fg & ~gone
+
+
+def _join_from(aff, sound, bad):
+    """Stage "join" of ``complete_rule``: which pixels take a neighbor's source, and that neighbor's side dx (-1 or 1)."""
+    if _gt.usable(bad): return _gt.join_from(aff, sound, bad)
+    top, bot, left, right, dia, anti = _blocks([aff[k] for k in _FWD])           # no list index: it would upload a tensor
+    ka, kb, kc, kd = sound[:, :-1, :-1], sound[:, :-1, 1:], sound[:, 1:, :-1], sound[:, 1:, 1:]
+    joined = torch.zeros_like(bad); side = torch.zeros(bad.shape, dtype=torch.int8, device=bad.device)
+    for ok, (py, px), dx in ((kb & kc & kd & right & bot & anti, (0, 0), 1), (ka & kc & kd & left & bot & dia, (0, 1), -1),
+                             (ka & kb & kd & top & right & dia, (1, 0), 1), (ka & kb & kc & top & left & anti, (1, 1), -1)):
+        here = F.pad(ok, (px, 1 - px, py, 1 - py)) & bad & ~joined; side = torch.where(here, dx, side).to(torch.int8); joined = joined | here
+    return joined, side
+
+
+def _join(aff, sound, bad, Rp, yp, xp):
+    """Applies ``_join_from`` in place; returns the joined pixels."""
+    joined, side = _join_from(aff, sound, bad); b, y, x = joined.nonzero(as_tuple=True); f = x + side[b, y, x]
+    Rp[b, :, y, x] = Rp[b, :, y, f]; yp[b, y, x] = yp[b, y, f]; xp[b, y, x] = xp[b, y, f]
+    return joined
+
+
+def _new_insets(fg, fa, mm):
+    """Of the pixels ``mm`` that would be added (``fa``: the foreground with everything added), those next to a one-pixel inset
+    that ``fg`` does not have."""
+    if _gt.usable(fg): return _gt.new_insets(fg, fa, mm)
+    fc = lambda f: sum(_at(f, *d).to(torch.int8) for d in _FACE)
+    new = (~fa & (fc(fa) >= 3)) & ~(~fg & (fc(fg) >= 3))
+    return mm & torch.stack([_at(new, *d) for d in _FACE]).any(0)
+
+
+def _erasable(aff, fg, sp, br, c, cand):
+    """Of the spurs ``cand``: which can all go at once without hurting a neighbor, and which cannot."""
+    if isinstance(c, torch.Tensor): return _gt.erasable(aff, fg, sp, br, c, cand)
+    s1, b1 = spurs_and_bridges(aff, fg & ~cand); hurt = (s1 | b1) & ~(sp | br)
+    inner = lambda f: torch.stack([aff[k] & _at(f, *STEPS[k]) for k in NB]).any(0) & f     # has a connection inside the crop
+    hurt = hurt | (inner(fg) & ~inner(fg & ~cand) & ~cand)                    # would be left with none: stranded on the frame
+    unsafe = cand & torch.stack([ci & _at(hurt, *s_) for ci, s_ in zip(c, _RING)]).any(0)
+    return cand & ~unsafe, unsafe
 
 
 def complete_rule(Rp, yp, xp, K, uy=None, ux=None, count=False, notch="veto"):
@@ -970,13 +1050,7 @@ def complete_rule(Rp, yp, xp, K, uy=None, ux=None, count=False, notch="veto"):
     aff, fg = warp_affinity(Rp, yp, xp, K); sp, br = spurs_and_bridges(aff, fg)
     frame = torch.zeros((1, H, W), dtype=torch.bool, device=fg.device); frame[:, 0] = frame[:, -1] = True; frame[:, :, 0] = frame[:, :, -1] = True
     bad = (sp | br) & ~frame; sound = fg & ~bad                                   # pixels on the frame are left alone: past it, the cell continues
-    # join
-    e = _blocks(aff[_FWD]); top, bot, left, right, dia, anti = e; S = torch.cat([Rp, yp.unsqueeze(1).long(), xp.unsqueeze(1).long()], 1); new = S.clone()
-    ka, kb, kc, kd = sound[:, :-1, :-1], sound[:, :-1, 1:], sound[:, 1:, :-1], sound[:, 1:, 1:]; joined = torch.zeros_like(fg)
-    for ok, (py, px), dx in ((kb & kc & kd & right & bot & anti, (0, 0), 1), (ka & kc & kd & left & bot & dia, (0, 1), -1),
-                             (ka & kb & kd & top & right & dia, (1, 0), 1), (ka & kb & kc & top & left & anti, (1, 1), -1)):
-        here = F.pad(ok, (px, 1 - px, py, 1 - py)) & bad & ~joined; new = torch.where(here.unsqueeze(1), torch.roll(S, shifts=-dx, dims=3), new); joined |= here
-    Rp.copy_(new[:, :nw]); yp.copy_(new[:, nw].to(yp.dtype)); xp.copy_(new[:, nw + 1].to(xp.dtype))
+    joined = _join(aff, sound, bad, Rp, yp, xp)
     added = torch.zeros_like(fg); erased = torch.zeros_like(fg); supports = torch.zeros_like(fg)
 
     def add(b, y, x, my, mx, sel):
@@ -997,11 +1071,7 @@ def complete_rule(Rp, yp, xp, K, uy=None, ux=None, count=False, notch="veto"):
     # ---- erase what is safe to erase, complete the rest (the graph is read once more here; later changes are local)
     aff, fg = warp_affinity(Rp, yp, xp, K); sp2, br2, c = _flags(aff, fg)
     cand = sp2 & ~br2 & ~added & ~supports & ~frame
-    s1, b1 = spurs_and_bridges(aff, fg & ~cand); hurt = (s1 | b1) & ~(sp2 | br2)
-    inner = lambda f: torch.stack([aff[k] & _at(f, *STEPS[k]) for k in NB]).any(0) & f     # has a connection inside the crop
-    hurt = hurt | (inner(fg) & ~inner(fg & ~cand) & ~cand)                    # would be left with none: stranded on the frame
-    unsafe = cand & torch.stack([ci & _at(hurt, *s_) for ci, s_ in zip(c, _RING)]).any(0)
-    erase = cand & ~unsafe; erased |= erase
+    erase, unsafe = _erasable(aff, fg, sp2, br2, c, cand); erased |= erase
     aff, fg = _erase(aff, fg, Rp, erase)
     b, y, x, my, mx, cm, ok, _ = _complete_candidates(aff, fg, sp2, br2, unsafe & ~frame, Rp, yp, xp, K, uy, ux)
     if b.numel():
@@ -1010,6 +1080,126 @@ def complete_rule(Rp, yp, xp, K, uy=None, ux=None, count=False, notch="veto"):
     if not count: return aff, fg, None
     s3, b3 = spurs_and_bridges(aff, fg)
     return aff, fg, (int(joined.sum()), int(erased.sum()), int(added.sum()), int(((s3 | b3) & ~frame).sum()))   # left: inside the frame
+
+
+# ---- the same rule with fixed shapes: no index lists, no host sync, so a CUDA graph can hold it
+_ring_table_cache: dict = {}
+
+
+def _ring_table(dev):
+    """For every state of the ring of 8 around a pixel (bits 0-7: ring pixel i is connected to the center; 8-15: link
+    i to i+1; 16-19: chord 1-3, 3-5, 5-7, 7-1), which ring positions j would, if added, merge two groups (bit j) or touch any
+    (bit 8 + j). The lookup form of the closure in ``_complete_candidates``. (2^20,) int32, built once."""
+    key = str(dev)
+    if key not in _ring_table_cache:
+        n = np.arange(1 << 20, dtype=np.int32); cc = [((n >> i) & 1).astype(bool) for i in range(8)]
+        pairs = [(i, (i + 1) % 8, 8 + i) for i in range(8)] + [(j, (j + 2) % 8, 16 + q) for q, j in enumerate((1, 3, 5, 7))]
+        lab = [np.where(cc[i], i, 99).astype(np.int8) for i in range(8)]
+        ed = [(i, j, ((n >> b) & 1).astype(bool) & cc[i] & cc[j]) for i, j, b in pairs]
+        for _ in range(8):
+            for i, j, e in ed:
+                m = np.minimum(lab[i], lab[j]); lab[i] = np.where(e, m, lab[i]); lab[j] = np.where(e, m, lab[j])
+        out = np.zeros(1 << 20, np.int32)
+        for j in range(8):
+            lo = np.minimum.reduce([lab[a] for a in _ADJ[j]]); hi = np.maximum.reduce([np.where(cc[a], lab[a], -1) for a in _ADJ[j]])
+            out |= ((lo < hi).astype(np.int32) << j) | ((hi >= 0).astype(np.int32) << (8 + j))
+        _ring_table_cache[key] = torch.from_numpy(out).to(dev)
+    return _ring_table_cache[key]
+
+
+LIST_SHARE = 256       # complete_rule_dense: the lists of flagged pixels hold this fraction (1/256) of the batch
+
+
+def _fixed_list(mask, size):
+    """Linear indices of the set pixels of a mask, in reading order, always ``size`` long: (index, live). Unused entries have
+    live False and index 0; set pixels beyond ``size`` are left out."""
+    m = mask.reshape(-1)
+    try:
+        i = torch.nonzero_static(m, size=size, fill_value=-1)[:, 0]
+    except (AttributeError, NotImplementedError, RuntimeError):                 # this PyTorch has no such kernel for the device: list every pixel
+        i = torch.where(m, torch.arange(m.numel(), device=m.device), -1)
+    return i.clamp(min=0), i >= 0
+
+
+def _choose_listed(aff, fg, sp, br, todo, Rp, yp, xp, K, uy, ux, size):
+    """``_complete_candidates`` on a list of fixed length. Returns (b, y, x), the chosen neighbor (my, mx), its cover, ok, and
+    the pixel's own cover."""
+    B, nw, H, W = Rp.shape; c = _cand_tables(fg.device); p, live = _fixed_list(todo, size)
+    b, y, x = p // (H * W), (p // W) % H, p % W; b8 = b[None].expand(8, -1)
+    ry, rx = y[None] + c["RY"][:, None], x[None] + c["RX"][:, None]; inside = (ry >= 0) & (ry < H) & (rx >= 0) & (rx < W)
+    ryc, rxc = ry.clamp(0, H - 1), rx.clamp(0, W - 1); at = fg[b8, ryc, rxc] & inside
+    cc = aff[c["RK"][:, None], b8, y[None], x[None]] & at; I, J = c["PI"], c["PJ"]
+    ed = cc[I] & cc[J] & aff[c["PK"][:, None], b[None].expand(12, -1), ryc[I], rxc[I]]
+    t = _ring_table(fg.device)[(torch.cat([cc, ed]).long() << c["BITS"][:20, None]).sum(0)]
+    merges = ((t[None] >> c["BITS"][:8, None]) & 1).bool(); touches = ((t[None] >> c["BITS"][8:16, None]) & 1).bool()
+    if uy is not None:
+        cov = _cover_at(Rp, yp, xp, uy, ux, K, b8, y[None].expand(8, -1), x[None].expand(8, -1), ryc, rxc)
+        own = _cover_at(Rp, yp, xp, uy, ux, K, b, y, x, y, x)
+    else:
+        cov = torch.zeros(cc.shape, device=fg.device); own = cov[0]
+    is_br = br[b, y, x]; is_sp = sp[b, y, x]; card = c["CARD"][:, None]
+    score = 4.0 * (merges & is_br) + 2.0 * (card & is_sp) + cov + 0.001 * card - 0.0001 * c["IDX"][:, None]
+    ok = inside & ~at & touches & ((merges & is_br) | (card & is_sp)) & live
+    best, j = torch.where(ok, score, -1.0).max(0); pick = lambda v: v.gather(0, j[None])[0]
+    return b, y, x, pick(ryc), pick(rxc), pick(cov), best >= 0, own
+
+
+def _copy_listed(Rp, yp, xp, b, y, x, my, mx, sel):
+    """Every selected pixel (b, y, x) hands its source to (b, my, mx), in place. When several choose the same pixel, the last
+    one in reading order wins, as in the listed version on the host (there the order is not defined on a GPU)."""
+    B, _, H, W = Rp.shape; n = B * H * W; to = (b * H + my) * W + mx; frm = (b * H + y) * W + x
+    win = torch.full((n,), -1, dtype=torch.long, device=Rp.device).scatter_reduce_(0, to, torch.where(sel, frm, -1), "amax")[to]
+    s_ = torch.where(win >= 0, win, to); sy, sx = (s_ // W) % H, s_ % W         # an entry that is not selected rewrites its pixel as it will be
+    Rp[b, :, my, mx] = Rp[b, :, sy, sx]; yp[b, my, mx] = yp[b, sy, sx]; xp[b, my, mx] = xp[b, sy, sx]
+
+
+def _marked(b, y, x, sel, shape):
+    """Mask of the listed pixels that are selected."""
+    B, H, W = shape
+    return (torch.zeros(B * H * W, dtype=torch.int32, device=b.device).index_add_(0, (b * H + y) * W + x, sel.to(torch.int32)) > 0).view(shape)
+
+
+def complete_rule_dense(Rp, yp, xp, K, uy=None, ux=None, size=None):
+    """``complete_rule`` with fixed shapes: no data-dependent shape and no host sync, so it can be captured in a CUDA graph, and
+    pixels that compete for the same neighbor are resolved in a fixed order. Same result, bit for bit, as long as the
+    flagged pixels fit in the lists (``size``, default 1/256 of the batch; real batches flag about 1 pixel in 2000). Past that, the
+    pixels left out just stay as they are. Changes Rp, yp, xp in place; returns aff, fg."""
+    B, nw, H, W = Rp.shape; dev = Rp.device; shape = (B, H, W); c0 = _cand_tables(dev)
+    size = min(B * H * W, max(4096, B * H * W // LIST_SHARE) if size is None else size)
+    aff, fg = warp_affinity(Rp, yp, xp, K); sp, br = spurs_and_bridges(aff, fg)
+    ry = torch.arange(H, device=dev).view(1, H, 1); rx = torch.arange(W, device=dev).view(1, 1, W)
+    frame = (ry == 0) | (ry == H - 1) | (rx == 0) | (rx == W - 1)
+    bad = (sp | br) & ~frame
+
+    def refresh(*lists):
+        b, y, x = (torch.cat(v) for v in zip(*lists))
+        yy = (y[None] + c0["SY"][:, None]).clamp(0, H - 1).reshape(-1); xx = (x[None] + c0["SX"][:, None]).clamp(0, W - 1).reshape(-1)
+        return _refresh_exact(aff, fg, Rp, yp, xp, K, b[None].expand(9, -1).reshape(-1), yy, xx)
+    # join
+    joined, dx = _join_from(aff, fg & ~bad, bad); p, live = _fixed_list(joined, size); jb, jy, jx = p // (H * W), (p // W) % H, p % W
+    _copy_listed(Rp, yp, xp, jb, jy, (jx + dx[jb, jy, jx]).clamp(0, W - 1), jy, jx, live)
+    # add
+    b, y, x, my, mx, cm, ok, cp = _choose_listed(aff, fg, sp, br, bad & ~joined, Rp, yp, xp, K, uy, ux, size)
+    is_br = br[b, y, x]; sel = ok & (is_br | (cp + cm > 1.0)); is_sp = sel & ~is_br
+    mm = _marked(b, my, mx, is_sp, shape); badm = _new_insets(fg, fg | mm | _marked(b, my, mx, sel & ~is_sp, shape), mm)
+    sel = sel & ~(is_sp & badm[b, my, mx]); _copy_listed(Rp, yp, xp, b, y, x, my, mx, sel)
+    keep = _marked(b, my, mx, sel, shape) | _marked(b, y, x, sel, shape)        # added, or completed: never erased
+    # erase what is safe to erase, complete the rest
+    aff, fg = refresh((jb, jy, jx), (b, my, mx)); sp2, br2, c = _flags(aff, fg)
+    erase, unsafe = _erasable(aff, fg, sp2, br2, c, sp2 & ~br2 & ~keep & ~frame)
+    aff, fg = _erase(aff, fg, Rp, erase)
+    b, y, x, my, mx, _, ok, _ = _choose_listed(aff, fg, sp2, br2, unsafe, Rp, yp, xp, K, uy, ux, size)
+    _copy_listed(Rp, yp, xp, b, y, x, my, mx, ok)
+    return refresh((b, my, mx))
+
+
+def resample_graph(words, local, base, hh, ww, uy, ux, K):
+    """Original graphs + sampling points -> the finished graph on the new grid: affinity (9, B, H, W), foreground (B, H, W).
+    The whole graph augmentation as one operation (arguments: ``SourceBatch``). Every output pixel takes the source pixel its
+    coverage vote picks, and what would be a spur or a one-pixel bridge among those picks is completed or erased from the
+    same coverage. No loop, no data-dependent shape, no host sync: one CUDA graph holds it together with the flow targets."""
+    Rp, yp, xp, uy, ux = _vote(words, base, hh, ww, uy, ux, ["zeros"] * uy.shape[0], K, coords=True, local=local)
+    return complete_rule_dense(Rp, yp, xp, K, uy, ux)
 
 
 CLEAN_ROUNDS = 12
@@ -1034,9 +1224,14 @@ def graph_to_flows_batch(src: GraphSources, device, n_iter=None, verbose=False, 
                     deleted from the foreground. Kept for comparison.
         "graph"     ``despur`` only; loose pixels stay foreground (for comparison, not for training)"""
     from .flows import _extend_centers_torch_grid
-    s = src.to(device); B, _, H, W = s.Rp.shape
-    if clean == "complete":
-        aff, fg, _ = complete_rule(s.Rp, s.yp, s.xp, s.K, s.uy, s.ux)
+    merged = isinstance(src, SourceBatch) and clean == "complete"
+    s = src.to(device) if merged else src.sources().to(device)
+    if merged:
+        aff, fg = resample_graph(s.words, s.local, *s.points, s.K)
+    elif clean == "complete":
+        # on a GPU: the fixed-shape version (same result; a CUDA graph can hold it, and it has kernels for NVIDIA and Apple GPUs)
+        if s.Rp.device.type != "cpu": aff, fg = complete_rule_dense(s.Rp, s.yp, s.xp, s.K, s.uy, s.ux)
+        else: aff, fg, _ = complete_rule(s.Rp, s.yp, s.xp, s.K, s.uy, s.ux)
     elif clean == "blocks":
         aff, fg, _ = block_rule(s.Rp, s.yp, s.xp, s.K)
     elif clean == "redecide":
@@ -1049,6 +1244,7 @@ def graph_to_flows_batch(src: GraphSources, device, n_iter=None, verbose=False, 
         aff, _ = despur(aff, fg, max_iter=CLEAN_ROUNDS)
         if clean == "fg":
             fg = fg & aff[NB].any(0)
+    B, H, W = fg.shape
     A, fgc, seam_ends, seam_starts = stack_for_solver(aff, fg)
     labels = fgc.to(torch.int32)
     boundaries = affinity_to_boundary_gpu(A, fgc)

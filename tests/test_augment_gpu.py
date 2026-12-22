@@ -1,14 +1,15 @@
-"""Tests for the batched GPU augmentation (transforms/augment_gpu.py). CUDA only."""
+"""Tests for the batched GPU augmentation (transforms/augment_gpu.py). NVIDIA or Apple GPU."""
 import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
 
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+from gpu_device import DEV, needs_gpu
+
+pytestmark = needs_gpu
 
 from omnipose.transforms import augment_gpu as ag  # noqa: E402
 
-DEV = torch.device("cuda")
 
 
 def _blobs(shape, n, rng, r=6):
@@ -45,7 +46,7 @@ def test_shapes_dtypes_labels_2d(nchan):
     res = _run(X, Y, (128, 128), nchan=nchan)
     assert res.images.shape == (len(X), nchan, 128, 128) and res.images.dtype == torch.float32
     assert res.labels.shape == (len(X), 128, 128) and res.labels.dtype == torch.float32
-    assert res.images.device.type == "cuda" and res.labels.device.type == "cuda"
+    assert res.images.device.type == DEV.type and res.labels.device.type == DEV.type
     assert torch.isfinite(res.images).all()
     assert res.images.min() >= 0 and res.images.max() <= 1
     lab = res.labels.cpu().numpy()
@@ -154,7 +155,7 @@ def test_warp_matches_grid_sample(mode, pad, resident):
     ours = ag._warp_images(src_i, ag._source_coords(out, gd, src_i), 2).view(3, 2, *tyx)
     lab = ag._warp_labels(src_l, ag._source_coords(out, gd, src_l)).view(3, *tyx)
     # unmapped full-image coordinates; float64, which TF32 (left on by any test that builds a network) does not touch
-    xr = (torch.matmul(out.double(), gd["M"].double().transpose(1, 2)) + gd["off"][:, None, :]).float()
+    xr = (torch.matmul(out.cpu().double(), gd["M"].cpu().double().transpose(1, 2)) + gd["off"].cpu()[:, None, :]).float().to(DEV)
     norm = 2 * xr / (torch.tensor(shape, device=DEV).float() - 1) - 1
     grid = norm.flip(-1).view(3, *tyx, 2)
     ref = F.grid_sample(torch.as_tensor(img, device=DEV)[None].expand(3, -1, -1, -1), grid, mode="bilinear",

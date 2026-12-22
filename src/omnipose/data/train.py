@@ -301,6 +301,13 @@ class train_set(torch.utils.data.Dataset):
     # Flow computation (called from training loop, not from workers)
     # ------------------------------------------------------------------
 
+    def graph_flow_labels(self, src, device):
+        """Training labels of a graph-route batch (``GraphSources``)."""
+        from ..core.affinity_warp import graph_to_flows_batch
+        with torch.no_grad():
+            out = graph_to_flows_batch(src, device, clean=getattr(self, 'graph_clean', 'complete'))
+            return _stack_flow_labels(self, out, device)
+
     def compute_flows_gpu(self, imgi, masks_np, links, device):
         """Compute flow labels on GPU from raw augmented masks.
 
@@ -311,8 +318,7 @@ class train_set(torch.utils.data.Dataset):
         """
         with torch.no_grad():
             if getattr(self, 'graph_aug', False):
-                from ..core.affinity_warp import graph_to_flows_batch
-                out = graph_to_flows_batch(masks_np, device, clean=getattr(self, 'graph_clean', 'complete'))
+                lbl = self.graph_flow_labels(masks_np, device)
             else:      # LABEL-ROUTE
                 out = masks_to_flows_batch(
                     masks_np, links,
@@ -321,21 +327,19 @@ class train_set(torch.utils.data.Dataset):
                     dim=self.dim,
                     affinity_field=self.affinity_field,
                 )
-            X = out[:-4]
-            slices = out[-4]
-            masks, bd, T, mu = [
-                torch.stack([x[(Ellipsis,) + slc] for slc in slices])
-                for x in X
-            ]
-            lbl = batch_labels(masks, bd, T, mu, self.tyx,
-                               dim=self.dim, nclasses=self.nclasses,
-                               device=device)
+                lbl = _stack_flow_labels(self, out, device)
 
             if isinstance(imgi, torch.Tensor):
                 imgi = imgi.to(device, non_blocking=True)
             else:
                 imgi = torch.tensor(imgi, device=device, dtype=torch.float32)
         return imgi, lbl
+
+
+def _stack_flow_labels(ds, out, device):
+    """The training labels (batch_labels) from a flow Result whose crops are stacked along the first axis."""
+    masks, bd, T, mu = [torch.stack([x[(Ellipsis,) + slc] for slc in out[-4]]) for x in out[:-4]]
+    return batch_labels(masks, bd, T, mu, ds.tyx, dim=ds.dim, nclasses=ds.nclasses, device=device)
 
 
 class _GraphedFlows:
@@ -345,8 +349,11 @@ class _GraphedFlows:
     GPU part otherwise costs the CPU about 10 to 20 ms of kernel launches for under 2 ms of GPU work. The
     masks may be numpy or already on the GPU (gpu_augment).
 
-    Falls back to compute_flows_gpu (eager) for anything with data-dependent work: linked labels, the
-    graph-augmentation route, affinity_field, non-omni flows. Held by the model during one training run
+    Graph route: the source graphs and sampling points (SourceBatch) take the place of the masks, and the whole
+    graph augmentation (affinity_warp.resample_graph) and the flows are one replayed graph, linked cells included.
+
+    Falls back to compute_flows_gpu (eager) for anything with data-dependent work: linked labels on the label
+    route, graph_clean other than "complete", affinity_field, non-omni flows. Held by the model during one training run
     (not by the dataset, which is copied into dataloader workers). Same results as eager, bit for bit."""
 
     WARMUP = 2
@@ -364,11 +371,14 @@ class _GraphedFlows:
 
     def __call__(self, imgi, masks_np, links, device):
         ds = self.ds
-        if (device.type != 'cuda' or getattr(ds, 'graph_aug', False) or not ds.omni
-                or getattr(ds, 'affinity_field', False)):
+        graph_aug = getattr(ds, 'graph_aug', False)
+        if (device.type != 'cuda' or not ds.omni or getattr(ds, 'affinity_field', False)
+                or (graph_aug and getattr(ds, 'graph_clean', 'complete') != 'complete')):
             return ds.compute_flows_gpu(imgi, masks_np, links, device)
         # capture and replay on the batch's device, not the current one (model on cuda:1 while cuda:0 is current)
         with torch.cuda.device(device):
+            if graph_aug:
+                return self._image(imgi, device), self._graph_labels(masks_np, device)
             return self._call(imgi, masks_np, links, device)
 
     def _call(self, imgi, masks_np, links, device):
@@ -379,7 +389,11 @@ class _GraphedFlows:
         clabels, clinks, nsample, dL = concatenate_labels_to_device(masks_np, lnks, device)
         if clinks:                     # linked labels change the affinity per batch: eager
             return ds.compute_flows_gpu(imgi, masks_np, links, device)
-        key = (tuple(clabels.shape), nsample, dL)
+        lbl = self._run((tuple(clabels.shape), nsample, dL), (clabels,), lambda c: self._labels(c, nsample, dL, device))
+        return self._image(imgi, device), lbl
+
+    def _run(self, key, inputs, fn):
+        """``fn(*inputs)`` replayed from the graph of ``key``; eager for the first calls and past MAX_GRAPHS."""
         g = self.graphs.get(key)
         if g is None:
             n = self.warm.get(key, 0)
@@ -388,14 +402,30 @@ class _GraphedFlows:
                 side = self._side()
                 side.wait_stream(torch.cuda.current_stream())
                 with torch.cuda.stream(side):
-                    lbl = self._labels(clabels, nsample, dL, device)
+                    lbl = fn(*inputs)
                 torch.cuda.current_stream().wait_stream(side)
-                return self._image(imgi, device), lbl
-            g = self.graphs[key] = self._capture(clabels, nsample, dL, device)
+                return lbl
+            g = self.graphs[key] = self._capture(inputs, fn)
         graph, static, lbl = g
-        static.copy_(clabels)
+        for dst, src in zip(static, inputs):
+            dst.copy_(src)
         graph.replay()
-        return self._image(imgi, device), lbl.clone()
+        return lbl.clone()
+
+    def _graph_labels(self, s, device):
+        from ..core.affinity_warp import GraphSources, SourceBatch
+        f = self.ds.graph_flow_labels
+        if isinstance(s, SourceBatch):
+            # the captured graph reads the source cache in place; when the cache moves (it grows by doubling while
+            # images are still being added) the graphs that read the old one are dropped
+            at = ('cache', s.words.data_ptr(), s.local.data_ptr(), s.words.shape)
+            key = ('graph', s.K, tuple(s.points[3].shape), at)
+            for k in [k for k in self.graphs if k[0] == 'graph' and k[3][0] == 'cache' and k[3] != at]:
+                del self.graphs[k]
+            return self._run(key, s.points, lambda *p: f(SourceBatch(s.words, s.local, *p, s.K), device))
+        s = s.to(device)
+        x = tuple(t for t in (s.Rp, s.yp, s.xp, s.uy, s.ux) if t is not None)
+        return self._run(('graph', s.K, tuple(s.Rp.shape), ('sources', len(x))), x, lambda *a: f(GraphSources(*a[:3], s.K, *a[3:]), device))
 
     def _labels(self, clabels, nsample, dL, device):
         from ..core.flows import flows_from_concatenated_gpu
@@ -406,15 +436,15 @@ class _GraphedFlows:
             masks, bd, T, mu = [torch.stack([x[(Ellipsis,) + slc] for slc in slices]) for x in (clabels, bd, T, mu)]
             return batch_labels(masks, bd, T, mu, ds.tyx, dim=ds.dim, nclasses=ds.nclasses, device=device)
 
-    def _capture(self, clabels, nsample, dL, device):
-        static = clabels.clone()
+    def _capture(self, inputs, fn):
+        static = tuple(t.clone() for t in inputs)
         torch.cuda.empty_cache()
         graph = torch.cuda.CUDAGraph()
         # thread_local: the DataLoader's pin-memory thread keeps running during capture (num_workers > 0)
         # stream=: torch.cuda.graph's default capture stream is one per process, made on whichever device was current
         # at the first capture, so a later capture on another device would record nothing
         with torch.cuda.graph(graph, pool=self.pool, stream=self._side(), capture_error_mode='thread_local'):
-            lbl = self._labels(static, nsample, dL, device)
+            lbl = fn(*static)
         return graph, static, lbl
 
     @staticmethod

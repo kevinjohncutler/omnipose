@@ -15,6 +15,8 @@ The non-iterative parts use the same design: first_step() is the t = 0 block of 
 step kernel reading the bool affinity directly, packing it on the way, and not masking the foreground, then
 a neighbor-mean kernel), and gradient() is fields._gradient_grid (a finite-difference kernel, then the
 coherence-weighting kernel).
+
+On Apple GPUs metal_kernels.py translates these kernels to Metal.
 """
 from __future__ import annotations
 
@@ -24,6 +26,8 @@ import math
 
 import numpy as np
 import torch
+
+from . import metal_kernels
 
 
 @functools.cache
@@ -41,12 +45,16 @@ def available() -> bool:
 
 
 def supported(T, affinity, seam_ends, seam_starts) -> bool:
-    """Whether step() applies: CUDA float32, 2 or 3 spatial dims, seams that are the regular tile seams of
+    """Whether step() applies: CUDA or MPS float32, 2 or 3 spatial dims, seams that are the regular tile seams of
     concatenate_labels (every L rows along the first axis)."""
     nd = T.dim()
-    if not (T.is_cuda and T.dtype == torch.float32 and nd in (2, 3) and available()
-            and affinity.shape[0] == 3 ** nd and torch.version.hip is None
-            and torch.cuda.get_device_capability(T.device) >= (7, 0)):
+    if not (T.dtype == torch.float32 and nd in (2, 3) and affinity.shape[0] == 3 ** nd):
+        return False
+    if T.device.type == 'mps':
+        if not metal_kernels.available():
+            return False
+    elif not (T.is_cuda and available() and torch.version.hip is None
+              and torch.cuda.get_device_capability(T.device) >= (7, 0)):
         return False
     return _seam_period(T.shape[0], seam_ends, seam_starts) is not None
 
@@ -450,6 +458,10 @@ def _kernels():
     return step2d, step3d, smooth, grad_mu, grad_out
 
 
+def _kernels_for(t):
+    return metal_kernels.kernels(__file__, 'step2d', 'step3d', 'smooth', 'grad_mu', 'grad_out') if t.device.type == 'mps' else _kernels()
+
+
 def reads_affinity(affinity: torch.Tensor) -> bool:
     """Whether first_step() and gradient() can read this affinity directly: bool, offsets within int32."""
     return affinity.dtype == torch.bool and affinity.numel() < 2 ** 31
@@ -464,7 +476,7 @@ def _launch_step(T, bits, aff, out, L, from_aff, mask_fg, block):
     nd = T.dim()
     consts = [c for pair in _constants(nd) for c in pair]
     grid = (triton_cdiv(T.numel(), block),)
-    step2d, step3d = _kernels()[:2]
+    step2d, step3d = _kernels_for(T)[:2]
     if nd == 2:
         step2d[grid](T, bits, aff, out, T.shape[0], T.shape[1], L, *consts, BLOCK=block, FROM_AFF=from_aff,
                      MASK_FG=mask_fg)
@@ -480,7 +492,7 @@ def step(T: torch.Tensor, bits: torch.Tensor, seam_ends=(), seam_starts=(), out=
     bits = bits.contiguous()
     out = torch.empty_like(T) if out is None else out
     assert out.is_contiguous() and out.shape == T.shape
-    with torch.cuda.device(T.device):
+    with metal_kernels.on_device(T):
         _launch_step(T, bits, bits, out, L, False, True, block)
     return out
 
@@ -495,8 +507,8 @@ def first_step(T: torch.Tensor, affinity: torch.Tensor, seam_ends=(), seam_start
     bits = torch.empty(T.shape, dtype=torch.int32, device=T.device)
     tnew = torch.empty_like(T)
     out = torch.empty_like(T)
-    smooth = _kernels()[2]
-    with torch.cuda.device(T.device):
+    smooth = _kernels_for(T)[2]
+    with metal_kernels.on_device(T):
         _launch_step(T, bits, aff, tnew, L, True, False, block)
         smooth[(triton_cdiv(T.numel(), block),)](tnew, bits, out, *_zyx(T), L, ND=T.dim(), BLOCK=block)
     return out, bits
@@ -529,9 +541,9 @@ def gradient(T: torch.Tensor, affinity: torch.Tensor, seam_ends=(), seam_starts=
     mu = torch.empty((nd,) + tuple(T.shape), dtype=T.dtype, device=T.device)
     out = torch.empty_like(mu)
     grid = (triton_cdiv(T.numel(), block),)
-    _, _, _, grad_mu, grad_out = _kernels()
+    _, _, _, grad_mu, grad_out = _kernels_for(T)
     # No fused multiply-adds here: the torch code rounds every product before summing.
-    with torch.cuda.device(T.device):
+    with metal_kernels.on_device(T):
         grad_mu[grid](T, aff, bits, mu, *_zyx(T), L, *_grad_constants(nd), ND=nd, BLOCK=block,
                       enable_fp_fusion=False)
         grad_out[grid](mu, bits, out, *_zyx(T), L, ND=nd, BLOCK=block, enable_fp_fusion=False)
