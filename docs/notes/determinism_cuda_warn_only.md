@@ -7,7 +7,7 @@ Workaround used:
 - `torch.use_deterministic_algorithms(True, warn_only=True)` when `--deterministic`
   is used with GPU.
 
-Observed outcome (kevin-tower, CUDA, batch size 5, 1 epoch):
+Observed outcome (one CUDA GPU, batch size 5, 1 epoch):
 - Weights were identical across repeated runs within each repo.
 - Weights were identical across omnipose vs omnipose.
 
