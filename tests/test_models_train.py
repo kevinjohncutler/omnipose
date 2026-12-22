@@ -625,10 +625,11 @@ def test_train_net_invalid_inputs():
         )
 
 
-def test_autocast_default_is_mixed_precision_for_3d_cuda_only():
+def test_autocast_default_is_mixed_precision_for_3d_cuda_only(monkeypatch):
     import types
     import torch
     from omnipose.models.train import _use_autocast
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda d=None: "NVIDIA GeForce RTX 4090")
     m = lambda dim, dev: types.SimpleNamespace(dim=dim, device=torch.device(dev))
     assert _use_autocast(m(3, 'cuda'), None) is True
     assert _use_autocast(m(2, 'cuda'), None) is False
