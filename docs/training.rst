@@ -81,8 +81,8 @@ These options need a GPU. For 2D training on an NVIDIA GPU, a good starting poin
 :bash:`--gpu_augment` 
     augments whole batches on the GPU and keeps the training images there. This is often the largest saving in 2D. 
 
-:bash:`--graph_aug` 
-    (2D) transforms the affinity graph of each image instead of its labels and links, which keeps cells that touch themselves intact. 
+:bash:`--graph_aug`, :bash:`--no-graph_aug` 
+    transforms the affinity graph of each image instead of its labels and links, which keeps cells that touch themselves intact. On by default in 2D. It is not available in 3D. 
 
 :bash:`--compile`, :bash:`--no-compile` 
     runs the network through ``torch.compile``. On by default for long runs: at least 5000 training steps in 2D on an NVIDIA GPU, or 1000 on a Mac. It is off in 3D on NVIDIA GPUs. For runs of more than about an hour on an NVIDIA GPU, Omnipose instead times a few steps with and without it, once for each GPU and network, and remembers which was faster. Set ``OMNIPOSE_STEP_TUNING=0`` to skip this. The first run with new settings takes up to two minutes longer to start. 

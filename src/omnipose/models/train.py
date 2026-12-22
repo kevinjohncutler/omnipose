@@ -1120,9 +1120,9 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     """ train function uses loss function core_loss in models.py """
 
     # Resolve num_workers: -1 means "auto" (use workers when GPU is available)
-    # Graph route (core/affinity_warp.py, 2D): augment the affinity graph instead of labels + links. Off unless asked for.
+    # Graph route (core/affinity_warp.py, 2D): augment the affinity graph instead of labels + links. Default in 2D.
     if graph_aug is None:
-        graph_aug = False
+        graph_aug = self.dim == 2 and bool(self.omni)
     if num_workers < 0:
         if self.device.type != 'cpu':
             num_workers = min(4, max(1, (os.cpu_count() or 4) // 2))

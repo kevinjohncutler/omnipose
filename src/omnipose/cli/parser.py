@@ -191,8 +191,8 @@ def get_arg_parser():
     training_args.add_argument("--affinity_field", action="store_true",
                                help="Use summed affinity instead of distance field.")
     training_args.add_argument("--graph_aug", action=argparse.BooleanOptionalAction, default=None,
-                               help="Augment the affinity graph directly instead of labels + links. 2D only, "
-                                    "off by default.")
+                               help="Augment the affinity graph directly instead of labels + links. On by default in 2D "
+                                    "(2D only); --no-graph_aug augments labels + links.")
     training_args.add_argument("--graph_interp", default="vote", choices=["vote", "nearest"],
                                help="With --graph_aug: how the graph is resampled. vote: coverage vote over the four "
                                     "source pixels around each sample point; nearest: nearest neighbor.")
