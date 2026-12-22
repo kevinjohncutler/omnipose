@@ -315,16 +315,15 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                                       use_gpu=use_gpu)
 
         if not do_3D:
-            flows = np.pad(dP, pad_seq)
-            shape0 = flows.shape[1:]
-            if labels.max() > 0 and flow_threshold is not None and flow_threshold > 0 and flows is not None:
-                labels = remove_bad_flow_masks(labels, flows,
-                                               coords=coords,
-                                               affinity_graph=affinity_graph,
-                                               threshold=flow_threshold,
-                                               use_gpu=use_gpu,
-                                               device=device,
-                                               omni=omni)
+            shape0 = labels.shape
+            if labels.max() > 0 and flow_threshold is not None and flow_threshold > 0:
+                # Always compare flows on the original frame. With a pad (affinity path), a cell cut by the
+                # image edge would get the flow of a closed shape, disagree with the network's flow for a
+                # cell that continues past the edge, and be deleted.
+                labels = np.ascontiguousarray(labels[unpad]) if pad else labels
+                labels = remove_bad_flow_masks(labels, dP, threshold=flow_threshold,
+                                               use_gpu=use_gpu, device=device, omni=omni)
+                labels = np.pad(labels, pad)
                 labels = _unique_inverse(labels)
                 labels = np.reshape(labels, shape0).astype(np.int32)
 

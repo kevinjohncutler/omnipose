@@ -112,3 +112,23 @@ def test_sink_rule_does_not_join_diverging_pair():
     c = slice(n // 2 - 1, n // 2 + 2)   # near the axis, where the displacements are anti-parallel
     assert not g[x_plus, 0, c, c, n // 2 - 1].any(), "edges cross the diverging interface"
     assert g[x_plus, 0, c, c, 2].all(), "edges inside one half were cut"
+
+
+@pytest.mark.parametrize("affinity_seg", [False, True], ids=["standard", "affinity"])
+@pytest.mark.parametrize("dim", [2, 3])
+def test_flow_threshold_keeps_cells_cut_by_the_image_edge(dim, affinity_seg):
+    """A cell cut by the image edge continues past it, as in training. The affinity path pads by one pixel, and the
+    flow check used to see that pad: it closed the cut cells, so their recomputed flow disagreed with the input flow
+    and correct masks were deleted."""
+    n, r = 40, 9
+    pos = np.stack(np.mgrid[(slice(0, n),) * dim], -1).astype(np.float32)
+    lab = np.zeros((n,) * dim, np.int32)
+    for i, c in enumerate([(0,) * dim, (n - 1,) + (n // 2,) * (dim - 1), (n // 2 - 3,) * dim]):  # corner, face, interior
+        lab[np.linalg.norm(pos - np.float32(c), axis=-1) <= r] = i + 1
+    res = masks_to_flows_batch(np.array([lab]), device=torch.device("cpu"), omni=True, dim=dim)
+    T, mu = (np.asarray(a.cpu() if torch.is_tensor(a) else a, np.float32) for a in (res.T, res.mu))
+    flows, dist = 5 * mu.reshape((dim,) + lab.shape), np.where(lab > 0, T.reshape(lab.shape), -5).astype(np.float32)
+    out = core.compute_masks(flows, dist, dim=dim, nclasses=2, omni=True, affinity_seg=affinity_seg, use_gpu=True,
+                             flow_threshold=0.4, device=torch.device("cpu"))
+    ious, npred = _match(lab, np.asarray(out[0]).astype(np.int32))
+    assert npred == 3 and ious.min() >= 0.9, f"{npred} masks for 3 cells, IoU {np.round(ious, 2)}"
