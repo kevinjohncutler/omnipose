@@ -1,0 +1,98 @@
+# Training and evaluation: what we measured, and why the defaults are what they are
+
+December 2026. This page is for people who change the trainer, the losses, or the network. It is not in the Sphinx toctree.
+
+Scores are the Jaccard index (JI), TP / (TP + FP + FN) per image at a given intersection over union (IoU), averaged over
+images with equal weight. "Tolerant" scores ignore errors of one pixel at the boundary (`scripts/arch_suite/tolerant.py`).
+Unless noted, 2D means phase-contrast bacteria (148 test images), and 3D means simulated light-sheet rods (8 test volumes).
+
+## Defaults and the evidence for them
+
+| Setting | Default | Evidence |
+|---|---|---|
+| Flip-consistency penalty (`symmetry_weight`) | off | Without it, JI at 0.8 rises from 0.751 to about 0.80 (300 epochs, 2 seeds), and an epoch takes 30% less time |
+| Mixed precision (AMP), 3D | on | JI at 0.8 of 0.430 against 0.402 in exact fp32, 2.6x faster per epoch (1 seed) |
+| Mixed precision, 2D | off | Matched exact fp32 in our runs and is much faster with `cuda_graph`; use `--amp` |
+| `channels_last` | on with AMP, off in fp32 | See the speed section |
+| Rescaling by cell diameter | off | Deprecated; augmentation already varies the scale |
+| Crop padding | mirror only | Constant and nearest padding put artificial edges and smears in the training images |
+| Epochs | up to you | 300 epochs give JI at 0.8 of about 0.80, 4000 give about 0.86. Use short runs to compare, long runs to ship |
+
+## Speed
+
+One full training step, against the same step with stock PyTorch layers in exact fp32. "Now" is AMP, channels-last, a CUDA
+graph, a fused optimizer, and torchnd's layers.
+
+| GPU | 2D | 3D |
+|---|---|---|
+| RTX 4090 | 3.09x | 5.71x |
+| RTX 5060 Ti | 3.03x | 8.22x |
+
+- **Channels-last helps only with AMP.** cuDNN's fp16 kernels read channels-last, so any other order adds a transpose
+  around every convolution. On the RTX 5060 Ti it is 1.30x faster in 2D AMP and 1.47x in 3D AMP, but 0.82x and 0.54x in
+  exact fp32.
+- **CUDA graphs help when the CPU is the bottleneck:** 1.54x for 2D AMP on an RTX 4090 with a slow CPU, 1.01x for 3D fp32.
+- **Augmentation is often the real limit in 2D.** `gpu_augment` took an epoch from 7.19 to 2.35 s on one RTX 4090.
+- **Two GPUs** (`gpus=2`) gave 1.91x in 3D and 1.79x in 2D with `gpu_augment`. `batch_size` is per GPU and the learning
+  rate is not rescaled, so compare runs by steps, not epochs.
+- **Keep upsampling in fp16.** Autocast ran it in fp32. Fixing that made the network's AMP step 1.15x faster and cut peak
+  memory by 13%.
+- **Evaluation** is 1.6x to 1.7x faster on an RTX 4090 with identical masks. The network is often not the slowest part:
+  `np.unique` and `find_boundaries` were. To try several mask thresholds, run the network once (`return_net_output=True`, then
+  `net_output=`).
+- **Do not evaluate the current models in fp16.** One 2D model gave NaN flows and one 3D model found no cells. bfloat16
+  ran, but changed the masks.
+
+## The equivariant network (`arch='eq-unet'`)
+
+Its predictions rotate and flip exactly with the image. In 2D it has 0.78M parameters against 6.6M for the standard U-Net.
+
+| Data, 4000 epochs | Network | JI at 0.8 | JI at 0.9 |
+|---|---|---|---|
+| Phase contrast, 3 seeds | U-Net | 0.864 | 0.746 |
+| Phase contrast, 3 seeds | Equivariant | 0.862 | 0.740 |
+| Fluorescence, 36 images, 1 seed | U-Net | 0.748 | 0.269 |
+| Fluorescence, 36 images, 1 seed | Equivariant | 0.803 | 0.342 |
+
+- On phase contrast the difference is not significant, but the equivariant network is 0.5 to 0.8 points lower on the
+  tolerant scores. On fluorescence it is better (p = 0.008 and 0.0002, paired by image), but one seed does not settle it.
+- **Tied weights need a smaller learning rate.** Each weight collects gradient from every group element, so at the standard
+  rate the loss spiked 57 to 75 times per run, and JI at 0.8 averaged 3.7 points below the U-Net's over 3 seeds. The trainer
+  now multiplies its schedule by the network's `lr_scale`, 1 / (group size), and the spikes are gone. Scaling the gradients instead does not work, because the norm is clipped afterward.
+- **In 3D use `d4z2`** (16 elements) unless the voxels are isotropic. The full cube group swaps depth with the lateral axes,
+  which a microscope does not. We have no valid 3D comparison yet: our run used the uncorrected learning rate.
+- Why bother: a standard 2D model disagrees with itself by 2.1 degrees of flow angle (median) between orientations, and
+  averaging its output over all 8 raised JI at 0.8 from 0.796 to 0.809.
+
+## Losses
+
+- **Check a term's gradient, not its logged value.** The hard affinity and boundary-affinity terms had exactly zero
+  gradient in every run. They have been removed from training.
+- **Background dominates in 3D:** 97% of the voxels, and 15 times the loss weight of the cells (1.8 times in 2D).
+  Rebalancing steadied training but did not clearly improve the score.
+- **`scale_to_tenths` pins the step size.** It rescales every term to a similar size, so the gradient is clipped on nearly
+  every step. Fixed weights converge faster (JI at 0.8 of 0.708 against 0.579 after 300 epochs, 2 seeds each), but after 4000 epochs
+  we found no reliable gain on held-out images.
+- **Guard square roots and divisions that can reach exactly zero.** Reduced precision rounds small flows to zero, and the
+  gradient of a square root there is infinite.
+- **Test numerics against a known answer.** The 3D distance field was about 0.8 of its true value because the stencil
+  constants were only right in 2D. The old test compared the code with itself and passed. Models trained in 3D before that
+  fix may need a different mask threshold.
+
+## Traps in comparing models
+
+1. **Test images that are also training images.** In one fluorescence split, 58 of 75 test images were byte-identical to training images.
+   That made fixed loss weights look 0.09 better. On deduplicated data the gain was gone. Hash the files first.
+2. **A fixed mask threshold.** Undertrained models, and models with other loss weights, need a different one. Sweep it.
+3. **One checkpoint or one seed.** Checkpoints swing by several points. The equivariant network first looked equal to the
+   U-Net because of one lucky seed.
+4. **The ceiling.** Reconstruct masks from ground-truth fields before you tune a loss. On one 3D set that scored only 0.512
+   on dense volumes, so no training change could have helped.
+5. **Stale weights in evaluation.** Replaying a CUDA graph does not update PyTorch's tensor version counters. A cache keyed on
+   them must be cleared when training resumes, or validation scores old weights.
+6. **Speed measured once, on an idle machine.** Watch seconds per batch and GPU use in the first minutes of every run.
+
+## Not settled
+
+- Whether augmenting the affinity graph (`graph_aug`) beats augmenting labels. The comparison is running.
+- More fluorescence seeds and a corrected 3D run for the equivariant network.

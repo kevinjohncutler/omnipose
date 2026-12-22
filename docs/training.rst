@@ -54,7 +54,7 @@ It is best for reproducibility to explicitly choose hyperparameters at runtime r
     controls the optimizer step size. 
 
 :bash:`--batch_size` 
-    controls the number of images the network sees for each step (with the last batch being smaller if the number of images is not evenly divisible by :py:`batch_size`). A random crop is selected from each image (see :bash:`--tyx`). This means that only a portion of each image is seen during a given epoch. Smaller batches can sometimes lead to better generalization. Larger batches can lead to better stability. I have found that it does not make a very large difference in model performance, but larger batches can train faster. With more than one GPU, Omnipose turns on DataParallel automatically when a quick calibration shows it is faster than a single GPU. 
+    controls the number of images the network sees for each step (with the last batch being smaller if the number of images is not evenly divisible by :py:`batch_size`). A random crop is selected from each image (see :bash:`--tyx`). This means that only a portion of each image is seen during a given epoch. Smaller batches can sometimes lead to better generalization. Larger batches can lead to better stability. I have found that it does not make a very large difference in model performance, but larger batches can train faster. With :bash:`--gpus`, this is the batch size on each GPU. 
 
 :bash:`--tyx` 
     controls the crop size for selecting a sample from each training image (see :ref:`image-dimensions`). 
@@ -64,6 +64,22 @@ It is best for reproducibility to explicitly choose hyperparameters at runtime r
 
 :bash:`--num_workers` 
     sets the number of dataloader worker processes (the CLI default, :py:`0`, prepares batches in the main process). Preprocessing batches for training is a CPU bottleneck, and parallel workers help a lot with that. This is only a benefit when you have more images in your training set than cores on your machine. 
+
+:header-2:`Faster training`
+---------------------------
+These options need an NVIDIA GPU. For 2D training, a good starting point is ``--amp --cuda_graph --gpu_augment``. 
+
+:bash:`--amp`, :bash:`--no-amp` 
+    turn mixed precision on or off. It is on by default in 3D and off in 2D. In our tests it matched the quality of full precision in both. 
+
+:bash:`--cuda_graph` 
+    records each training step once and replays it, which removes most of the CPU's work. It helps most in 2D with :bash:`--amp`. 
+
+:bash:`--gpu_augment` 
+    augments whole batches on the GPU and keeps the training images there. This is often the largest saving in 2D. 
+
+:bash:`--gpus` 
+    trains on several GPUs: a count (``--gpus 2``) or device numbers (``--gpus 0,1``). :bash:`--batch_size` applies to each GPU and the learning rate is not rescaled, so two GPUs take half as many steps per epoch. Without this option, a machine with several GPUs uses DataParallel if a quick test shows it is faster than one GPU. 
 
 :header-2:`Model saving`
 ---------------------------
@@ -81,12 +97,10 @@ You can choose how often to save your models with ``--save_every <n>``. This ove
     trains without saving model checkpoints. 
 :bash:`--links` 
     searches for and uses ``<base>_links.txt`` files for multi-label objects. 
-:bash:`--amp` 
-    uses automatic mixed precision. 
 :bash:`--affinity_field` 
     uses the summed affinity instead of the distance field. 
 :bash:`--sym_kernels`, :bash:`--symmetry_weight` 
-    enforce symmetric convolution kernels after each optimizer step, and set the weight of the symmetry loss term (default :py:`1.0`, :py:`0` disables it). 
+    enforce symmetric convolution kernels after each optimizer step, and turn on the flip-consistency penalty (any value above :py:`0`). The penalty is off by default: in our tests it made segmentation worse and took about 40% of the step time. 
 :bash:`--seed`, :bash:`--deterministic` 
     set a random seed for reproducible runs, and force deterministic GPU behavior (slower). 
 :bash:`--dim` 
