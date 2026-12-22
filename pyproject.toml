@@ -59,8 +59,8 @@ gui = [
 ]
 # faster training kernels for NVIDIA and Apple GPUs, picked up automatically (train(ndtorch=None))
 fast = [
-    "ndtorch>=0.2.1; platform_system == 'Darwin'",
-    "ndtorch[cuda]>=0.2.1; platform_system != 'Darwin'",
+    "ndtorch>=0.2.2; platform_system == 'Darwin'",
+    "ndtorch[cuda]>=0.2.2; platform_system != 'Darwin'",
 ]
 # distributed group is currently empty; "all" = gui (+ distributed when it grows)
 all = ["omnipose[gui]"]
