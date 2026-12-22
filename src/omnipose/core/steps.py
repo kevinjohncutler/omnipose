@@ -105,7 +105,7 @@ def _follow_flows_sparse(flow, mask, niter, device, suppress=False, interp=True)
         if suppress:
             dPt = (dPt + dPt0) / 2.0
             dPt0.copy_(dPt)
-            dPt = dPt / step_factor(t)
+            dPt = dPt / step_factor(t, dim)
 
         pt = torch.clamp(pt + dPt, -1.0, 1.0)
 
@@ -196,7 +196,7 @@ def steps_batch(p, dP, niter, omni=True, suppress=True, interp=True,
         if omni and suppress:
             dPt = (dPt + dPt0) / 2.
             dPt0.copy_(dPt)
-            dPt /= step_factor(t)
+            dPt /= step_factor(t, d)
 
         for k in range(d):
             pt[..., k] = torch.clamp(pt[..., k] + dPt[:, k], -1., 1.)

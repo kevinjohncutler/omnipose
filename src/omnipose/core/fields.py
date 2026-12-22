@@ -566,9 +566,14 @@ def eikonal_update_torch(Tneigh: torch.Tensor,
 # no reason to use njit here except for compatibility with jitted functions that call it
 # this way, the same factor is used everywhere (CPU with/without interp, GPU)
 # @njit()
-def step_factor(t):
-    """Euler integration suppression factor."""
-    return (1 + t)
+def step_factor(t, dim=2):
+    """Euler integration suppression factor: step t is divided by (1 + t) ** (1 / (dim - 1)).
+
+    Pixels converge on a skeleton or a point from up to dim - 1 directions across the flow, and the damping is
+    shared among them, so that together they are damped by 1 / t in every dimension: 1 / t in 2D and 1 / sqrt(t)
+    in 3D. With 1 / t in 3D, cells with curved walls stop too close to their neighbors and merge; with much
+    weaker damping, constricted cells split in both 2D and 3D."""
+    return (1 + t) ** (1 / max(dim - 1, 1))
 
 
 def div_rescale(dP, mask, p=1):
