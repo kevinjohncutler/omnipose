@@ -1,5 +1,6 @@
 """The affinity graph of a label volume (affinity.compute_affinity_gpu) and its boundary
-(affinity.affinity_to_boundary_gpu) as single Triton kernels, for NVIDIA GPUs.
+(affinity.affinity_to_boundary_gpu) as single Triton kernels, for NVIDIA GPUs and, translated to Metal by
+metal_kernels.py, Apple GPUs.
 
 The torch versions materialize every shifted copy of the labels: a float32 replicate-padded copy, a stack of
 all 3^D shifted copies, an int64 copy of that stack, a seam mask of the same size, and then the comparison.
@@ -27,6 +28,8 @@ import itertools
 import numpy as np
 import torch
 
+from . import metal_kernels
+
 _LABEL_DTYPES = (torch.int32, torch.int64)
 
 
@@ -49,12 +52,14 @@ def _standard_steps(nd):
 
 
 def device_ok(t: torch.Tensor) -> bool:
+    if t.device.type == 'mps':
+        return metal_kernels.available()
     return (t.is_cuda and available() and torch.version.hip is None
             and torch.cuda.get_device_capability(t.device) >= (7, 0))
 
 
 def affinity_supported(clabels: torch.Tensor, steps) -> bool:
-    """Whether compute_affinity() applies: CUDA int32/int64 labels, 2 or 3 spatial dims, and the standard
+    """Whether compute_affinity() applies: CUDA or MPS int32/int64 labels, 2 or 3 spatial dims, and the standard
     3^D step table of utils.kernel_setup (itertools.product order)."""
     nd = clabels.dim()
     if nd not in (2, 3) or clabels.dtype not in _LABEL_DTYPES or not device_ok(clabels):
@@ -164,6 +169,10 @@ def _kernels():
     return affinity_kernel, boundary_kernel
 
 
+def _kernels_for(t):
+    return metal_kernels.kernels(__file__, 'affinity_kernel', 'boundary_kernel') if t.device.type == 'mps' else _kernels()
+
+
 def compute_affinity(clabels: torch.Tensor, seam, link_matrix=None, want_boundary=False, block=512):
     """(3^D, *spatial) bool affinity of ``clabels`` (and its (*spatial) boundary if want_boundary).
     ``seam`` is seam_spec()'s result; ``link_matrix`` a (M+1, M+1) bool tensor or None."""
@@ -186,9 +195,9 @@ def compute_affinity(clabels: torch.Tensor, seam, link_matrix=None, want_boundar
     else:
         lm, M1 = cl, 1
     if N:
-        affinity_kernel, _ = _kernels()
+        affinity_kernel, _ = _kernels_for(cl)
         # Triton launches on the current device and its stream, so make it the labels' device
-        with torch.cuda.device(dev):
+        with metal_kernels.on_device(cl):
             affinity_kernel[(triton_cdiv(N, block),)](
                 cl, flags, lm, out.view(torch.uint8), bd.view(torch.uint8), S0, S1, S2, L, M1, N,
                 ND=nd, SEAM=seam_code, HAS_LINKS=link_matrix is not None, WANT_BD=bool(want_boundary),
@@ -208,8 +217,8 @@ def affinity_to_boundary(affinity: torch.Tensor, foreground: torch.Tensor, block
     out = torch.empty(fg.shape, dtype=torch.bool, device=fg.device)
     N = fg.numel()
     if N:
-        _, boundary_kernel = _kernels()
-        with torch.cuda.device(fg.device):
+        _, boundary_kernel = _kernels_for(aff)
+        with metal_kernels.on_device(fg):
             boundary_kernel[(triton_cdiv(N, block),)](aff.view(torch.uint8), fg.view(torch.uint8),
                                                       out.view(torch.uint8), N, NS=int(aff.shape[0]),
                                                       BLOCK=block, num_warps=4)

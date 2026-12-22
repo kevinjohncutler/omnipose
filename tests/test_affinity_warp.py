@@ -499,3 +499,20 @@ def test_both_augmentation_paths_hand_over_sampling_points():
         src = res[1]; assert isinstance(src, aw.GraphSources) and src.uy is not None and tuple(src.uy.shape) == (3, 64, 64)
         s = src.to(torch.device("cpu")); r = aw.graph_to_flows_batch(s, torch.device("cpu"))
         assert torch.isfinite(r.T).all() and (r.labels > 0).any()
+
+
+@pytest.mark.parametrize("coords", [True, False])
+def test_dense_cleanup_equals_the_listed_one(coords):
+    """complete_rule_dense (fixed shapes, what NVIDIA GPUs run and CUDA graphs capture) == complete_rule, bit for bit."""
+    devs = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+    for K, seed in ((4, 0), (4, 3), (3, 5), (5, 7)):
+        _, _, S = _complete_batch(seed=seed, n=16, K=K); rng = np.random.default_rng(seed)
+        noise = torch.from_numpy(rng.random(S[1].shape) < 0.04); S[0] = S[0] * ~noise.unsqueeze(1)     # holes, so that every stage is busy
+        ref = [t.clone() for t in S]; c = ref[3:] if coords else [None, None]
+        a, f, n = aw.complete_rule(*ref[:3], K, *c, count=True)
+        assert min(n[:3]) > 0
+        for dev in devs:
+            got = [t.clone().to(dev) for t in S]; c = got[3:] if coords else [None, None]
+            ad, fd = aw.complete_rule_dense(*got[:3], K, *c, size=S[1].numel())
+            assert torch.equal(fd.cpu(), f) and torch.equal(ad.cpu(), a)
+            assert all(torch.equal(u.cpu(), v) for u, v in zip(got[:3], ref[:3]))

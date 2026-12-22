@@ -1,4 +1,4 @@
-"""Batched GPU training augmentation (label route).
+"""Batched GPU training augmentation (graph route in 2D, label route in any dimension).
 
 ``random_rotate_and_resize_batched`` does for a whole batch, in a handful of
 batched GPU kernels, what ``augment.random_rotate_and_resize`` does crop by
@@ -46,6 +46,13 @@ cache with per-crop base offsets (bilinear for images, nearest for labels,
 ``align_corners=True`` semantics). The mode filter is one Triton kernel when
 Triton is available (same result as ``augment._mode_filter_batched``, which is
 the fallback).
+
+Graph route (2D, ``reach_K=``): the affinity graph is warped instead of the labels, exactly as on the host path
+(``core.affinity_warp``). Each image's reach words stay on the GPU next to its labels; the coverage vote runs once per
+batch on the sampling points the images use, together with the cleanup (``affinity_warp.resample_graph``), so the sampler
+hands on only the original graphs and those points (``affinity_warp.SourceBatch``). Labels serve only
+the blank-crop test, so the crops drawn for a seed are the label route's. The illumination noise scale is the host
+graph route's (whole-image mean diameter times the crop's scale).
 """
 from __future__ import annotations
 
@@ -58,7 +65,9 @@ import torch
 import torch.nn.functional as _F
 
 from ..utils import Result
-from .augment import augment_stats, _mode_filter_batched, _to_dev, _CONV_ND, _crop_window, _stat_nv, PAD_MODES
+from .augment import (augment_stats, _graph_diam, _mode_filter_batched, _to_dev, _CONV_ND, _crop_window, _stat_nv,
+                      PAD_MODES)
+from ..core import affinity_warp as _aw
 from ocdkit.array import border_indices
 
 # Dimensions with OpenSimplex noise (augment._SIMPLEX_NOISE); other dimensions get the linear ramp.
@@ -126,16 +135,25 @@ class GpuSourceCache:
     per-crop base offsets. Images that would push the cache past ``budget_bytes`` (default: ``CACHE_FRACTION`` of
     the device memory) are not kept: for those, each batch uploads only the window of the source that its crops
     read (``augment._crop_window``), as the per-crop GPU path does.
+
+    Graph route: with ``reach_K`` the reach words (``nw`` int64 per pixel) and their 3 x 3 centers (int16, what the vote
+    reads at all four corners) are kept too, at the label offsets. They count toward the budget.
     """
 
-    def __init__(self, device, budget_bytes=None, fraction=None):
+    def __init__(self, device, budget_bytes=None, fraction=None, reach_K=None):
         self.device = torch.device(device)
+        self.K = reach_K
+        self.nw = 0 if reach_K is None else -(-(2 * reach_K + 1) ** 2 // _aw.BITS_PER_WORD)
+        self.reach_bytes = 8 * self.nw + 2 if self.nw else 0        # per pixel, on top of the label
+        self.words = torch.empty(0, dtype=torch.int64, device=self.device)
+        self.local = torch.empty(0, dtype=torch.int16, device=self.device)
         if budget_bytes is None:
             total = (torch.cuda.get_device_properties(self.device).total_memory
-                     if self.device.type == 'cuda' else 2 ** 32)
+                     if self.device.type == 'cuda' else
+                     torch.mps.recommended_max_memory() if self.device.type == 'mps' else 2 ** 32)
             budget_bytes = int(total * (CACHE_FRACTION if fraction is None else fraction))
         self.budget = int(budget_bytes)
-        self.entries = {}                   # key -> (img offset, lbl offset, shape, nchan, fg, nv)
+        self.entries = {}                   # key -> (img offset, lbl offset, shape, nchan, fg, nv, 2 x diameter)
         self.img = torch.empty(0, dtype=torch.float32, device=self.device)
         self.lbl = torch.empty(0, dtype=torch.int16, device=self.device)
         self.img_used = 0
@@ -151,7 +169,8 @@ class GpuSourceCache:
         lab_np = np.asarray(lbl).reshape(shape)
         dt = np.int16 if (lab_np.size == 0 or (int(lab_np.max()) <= 32767 and int(lab_np.min()) >= 0)) else np.int32
         lab = _to_dev(np.ascontiguousarray(lab_np, dtype=dt), self.device)
-        return out.reshape(-1), lab.reshape(-1), shape, img.shape[0], bool(st['fg']), list(st['nv'])
+        diam = _graph_diam(st, lab_np, 1.0) if self.nw else None
+        return out.reshape(-1), lab.reshape(-1), shape, img.shape[0], bool(st['fg']), list(st['nv']), diam
 
     @staticmethod
     def _grow(buf, used, need, limit):
@@ -164,22 +183,29 @@ class GpuSourceCache:
 
     def _bytes_needed(self, n_img, n_lbl, lbl_dtype=None):
         isz = torch.tensor([], dtype=lbl_dtype or self.lbl.dtype).element_size()
-        return (self.img_used + n_img) * 4 + (self.lbl_used + n_lbl) * isz
+        return (self.img_used + n_img) * 4 + (self.lbl_used + n_lbl) * (isz + self.reach_bytes)
 
-    def _store(self, key, p):
+    def _store(self, key, p, reach=None):
         fi, fl = p[0].numel(), p[1].numel()
         wide = p[1].dtype == torch.int32 and self.lbl.dtype == torch.int16
         if self._bytes_needed(fi, fl, torch.int32 if wide else None) > self.budget:
             return False
         if wide:                            # a label above 32767: keep exactness, widen what is cached so far
             self.lbl = self.lbl.to(torch.int32)
-        lsz = self.lbl.element_size()
+        lsz = self.lbl.element_size() + self.reach_bytes
         self.img = self._grow(self.img, self.img_used, self.img_used + fi,
-                              (self.budget - self.lbl.numel() * lsz) // 4)
+                              min(self.budget - self.lbl.numel() * lsz, self.budget * 4 * fi // (4 * fi + lsz * fl)) // 4)
         self.lbl = self._grow(self.lbl, self.lbl_used, self.lbl_used + fl,
                               (self.budget - self.img.numel() * 4) // lsz)
         self.img[self.img_used:self.img_used + fi] = p[0]
         self.lbl[self.lbl_used:self.lbl_used + fl] = p[1]
+        if self.nw:
+            u, cap, nw = self.lbl_used, self.lbl.numel(), self.nw
+            self.words = self._grow(self.words, u * nw, cap * nw, cap * nw)
+            self.local = self._grow(self.local, u, cap, cap)
+            w = _to_dev(np.ascontiguousarray(reach), self.device).reshape(nw, -1)
+            self.words[u * nw:(u + fl) * nw] = w.T.reshape(-1)
+            self.local[u:u + fl] = _aw._local9(w, self.K).to(torch.int16)
         self.entries[key] = (self.img_used, self.lbl_used) + tuple(p[2:])
         self.img_used += fi
         self.lbl_used += fl
@@ -188,10 +214,11 @@ class GpuSourceCache:
     def missing(self, keys):
         return [k for k in dict.fromkeys(keys) if k not in self.entries]
 
-    def lookup(self, keys, X, Y, stats, nchan, dim):
+    def lookup(self, keys, X, Y, stats, nchan, dim, reach=None):
         """One source record per crop. Images not cached yet are uploaded and cached if they fit the budget;
         the others keep their host arrays (``('host', img, lbl, st, shape, fg, nv)``) and only the window a
-        crop reads is uploaded per batch. Cached: ``('res', (img offset, lbl offset, shape, C, fg, nv))``."""
+        crop reads is uploaded per batch. Cached: ``('res', (img offset, lbl offset, shape, C, fg, nv, diam))``.
+        Graph route: host records also carry the diameter and the reach words."""
         recs, seen = [], {}
         for j, key in enumerate(keys):
             if key in self.entries:
@@ -208,13 +235,15 @@ class GpuSourceCache:
                 raise ValueError(f'image {key} has {img.shape[0]} channels, expected {nchan}')
             st = stats[j] if (stats is not None and stats[j] is not None) else augment_stats(img, Y[j])
             P = int(np.prod(img.shape[-dim:]))
-            if self._bytes_needed(nchan * P, P) <= self.budget and self._store(key, self._prepare(img, Y[j], st, dim)):
+            if (self._bytes_needed(nchan * P, P) <= self.budget
+                    and self._store(key, self._prepare(img, Y[j], st, dim), reach[j] if self.nw else None)):
                 rec = ('res', self.entries[key])
             else:
                 for k in range(nchan):
                     _stat_nv(img, k, st)
                 shape = tuple(int(v) for v in img.shape[-dim:])
-                rec = ('host', img, np.asarray(Y[j]).reshape(shape), st, shape, bool(st['fg']), list(st['nv']))
+                rec = ('host', img, np.asarray(Y[j]).reshape(shape), st, shape, bool(st['fg']), list(st['nv']),
+                       _graph_diam(st, np.asarray(Y[j]), 1.0) if self.nw else None, reach[j] if self.nw else None)
             seen[key] = rec
             recs.append(rec)
         return recs
@@ -394,6 +423,33 @@ def _warp_labels(src, x):
     return torch.where(valid, out, torch.zeros_like(out))
 
 
+def _window_reach(recs, rows, geo, tyx, device):
+    """The reach words of the source windows that crops of uncached images read, laid out as in the cache: (N, nw)."""
+    M, off, mode = geo['M'].numpy().astype(np.float64), geo['off'].numpy().astype(np.float64), geo['mode'].numpy()
+    pieces = []
+    for i, j in enumerate(rows):
+        win, _, _ = _crop_window(M[i], off[i], recs[j][4], tyx, 'constant' if mode[i] == 0 else 'mirror')
+        r = recs[j][8][(slice(None),) + win]
+        pieces.append(r.reshape(r.shape[0], -1).T)
+    return _to_dev(np.ascontiguousarray(np.concatenate(pieces)), device)
+
+
+def _warp_graph(words, local, src, x, tyx, K, interp):
+    """The graph route's counterpart of the label warp, for a batch: an ``affinity_warp.SourceBatch``, still to be resampled
+    (with "nearest": the sampled sources). words (N, nw) and local (N,) hold every source; ``x`` (n, P, 2) are the images' own
+    sampling points, padding already applied."""
+    n = x.shape[0]
+    base, hh, ww = src['lbl_base'].view(n, 1, 1), src['S'][:, 0].view(n, 1, 1), src['S'][:, 1].view(n, 1, 1)
+    uy, ux = x[..., 0].view(n, *tyx), x[..., 1].view(n, *tyx)
+    if interp == 'vote':
+        return _aw.SourceBatch(words, local, base, hh, ww, uy, ux, K)
+    y, xx = torch.floor(uy + 0.5).long(), torch.floor(ux + 0.5).long()                  # "nearest"
+    ok = (y >= 0) & (y < hh) & (xx >= 0) & (xx < ww)
+    y, xx = torch.minimum(y.clamp(min=0), hh - 1), torch.minimum(xx.clamp(min=0), ww - 1)
+    Rp = words[(base + y * ww + xx).reshape(-1)].view(n, *tyx, -1).permute(0, 3, 1, 2).contiguous() * ok.unsqueeze(1)
+    return _aw.GraphSources(Rp, y.to(torch.int32), xx.to(torch.int32), K)
+
+
 def _warp_images(src, x, C):
     """Bilinear gather of the images at mapped coordinates ``x`` (n, P, dim), (n, C, P). Taps outside the source
     weigh 0 (constant mode; mapped coordinates of the other modes are inside). Index math per axis, then summed
@@ -548,8 +604,9 @@ def _smooth_field(tyx, fs, flip=None):
     return field
 
 
-def _intensity_augment(img, lbl, flip, fg, max_shift, tyx, gamma_range):
-    """Per-channel intensity augmentations for the whole batch. ``img`` (N, C, P), ``lbl`` (N, *tyx)."""
+def _intensity_augment(img, lbl, flip, fg, max_shift, tyx, gamma_range, diam=None):
+    """Per-channel intensity augmentations for the whole batch. ``img`` (N, C, P), ``lbl`` (N, *tyx). ``diam`` (N,): twice the
+    mean object diameter, if known (graph route); otherwise measured on ``lbl``."""
     N, C, P = img.shape
     D = len(tyx)
     dev = img.device
@@ -579,24 +636,23 @@ def _intensity_augment(img, lbl, flip, fg, max_shift, tyx, gamma_range):
 
     # [2] Contrast clipping: normalize99 with lower = dpct[1], upper = 100 - dpct[0], dpct ~ triangular(0, 0, 0.1)
     dpct = _tri(0.0, 0.0, 0.1, (N, C, 2), dev)
-    q = torch.stack([dpct[..., 1], 100 - dpct[..., 0]], -1).double() / 100            # (N, C, 2)
-    ranks = q * (P - 1)
+    ranks = dpct.flip(-1) * ((P - 1) / 100)            # (N, C, 2), counted from the darkest and from the brightest pixel
     below = ranks.floor().long()
     above = ranks.ceil().long()
-    wq = (ranks - below).float()
+    wq = ranks - below
     kS = min(P, int(math.ceil(0.001 * (P - 1))) + 2)
     small = torch.topk(img, kS, dim=-1, largest=False, sorted=True).values             # ascending
     large = torch.topk(img, kS, dim=-1, largest=True, sorted=True).values              # descending
     lo = torch.lerp(small.gather(-1, below[..., :1]), small.gather(-1, above[..., :1]), wq[..., :1])
-    hi = torch.lerp(large.gather(-1, (P - 1 - below[..., 1:]).clamp(0, kS - 1)),
-                    large.gather(-1, (P - 1 - above[..., 1:]).clamp(0, kS - 1)), wq[..., 1:])
+    hi = torch.lerp(large.gather(-1, below[..., 1:]), large.gather(-1, above[..., 1:]), wq[..., 1:])
     den = hi - lo
     ok = (den > 0) & torch.isfinite(den)
     new = torch.where(ok, (img - lo) / torch.where(ok, den, torch.ones_like(den)), torch.zeros_like(img)).clamp(0, 1)
     img = torch.where(rows(aug[..., 2] & fgc), new, img)
 
     # [0] Illumination: linear ramp along a random axis ([7] on) or an OpenSimplex field ([7] off)
-    diam = 2 * _crop_diameter(lbl)                                                     # old: 2 * diameters(lbl)
+    if diam is None:
+        diam = 2 * _crop_diameter(lbl)                                                     # old: 2 * diameters(lbl)
     fs = diam[:, None] * _tri(1.0, 1.0, 10.0, (N, C), dev)
     axis = torch.randint(0, D, (N, C), device=dev)
     tyx_t = torch.tensor(tyx, dtype=torch.float32, device=dev)
@@ -641,8 +697,9 @@ def _intensity_augment(img, lbl, flip, fg, max_shift, tyx, gamma_range):
 
 def random_rotate_and_resize_batched(X, Y, scale_range=1., gamma_range=(.75, 2.5), tyx=(224, 224), do_flip=True,
                                      rescale_factor=None, inds=None, nchan=1, allow_blank_masks=False, device=None,
-                                     stats=None, cache=None, max_redraw=100):
-    """Batched GPU ``random_rotate_and_resize`` for the label route (see the module docstring for what differs).
+                                     stats=None, cache=None, max_redraw=100, reach=None, reach_K=None,
+                                     reach_interp='vote'):
+    """Batched GPU ``random_rotate_and_resize`` (see the module docstring for what differs).
 
     Parameters
     ----------
@@ -657,25 +714,30 @@ def random_rotate_and_resize_batched(X, Y, scale_range=1., gamma_range=(.75, 2.5
         Keeps sources on the GPU across calls. Without it the batch's sources are uploaded for this call only.
     max_redraw : int
         A batch still having blank crops after this many redraws raises ValueError (as the old depth limit).
+    reach_K, reach, reach_interp :
+        Graph route (2D): the reach window, one ``affinity_warp.build_reach`` array per crop (None where cached, like X and
+        Y), and "vote" or "nearest". A ``cache`` must have been made with the same ``reach_K``.
 
     Returns
     -------
     Result(images, labels, scale, meta)
         ``images`` float32 ``(N, nchan, *tyx)`` and ``labels`` float32 ``(N, *tyx)`` (integer values) on the
-        device; ``scale`` is the mean scale as a 0-d device tensor (no host sync); ``meta`` is None.
+        device (graph route: ``labels`` is an ``affinity_warp.SourceBatch``, or a ``GraphSources`` if some images are not cached); ``scale`` is the mean scale as a 0-d device tensor (no host sync); ``meta`` is None.
     """
     dim = len(tyx)
     tyx = tuple(int(t) for t in tyx)
     device = torch.device(device if device is not None else 'cuda')
     N = len(inds) if inds is not None else len(X)
     if cache is None:
-        cache = GpuSourceCache(device, budget_bytes=0)
+        cache = GpuSourceCache(device, budget_bytes=0, reach_K=reach_K)
         keys = list(range(N))
     else:
         if inds is None:
             raise ValueError('a cache needs inds (one key per crop)')
         keys = list(inds)
-    recs = cache.lookup(keys, X, Y, stats, nchan, dim)
+    if cache.K != reach_K or (reach_K is not None and dim != 2):
+        raise ValueError('the graph route needs 2D crops and a cache made with the same reach_K')
+    recs = cache.lookup(keys, X, Y, stats, nchan, dim, reach)
     res_rows = [j for j, r in enumerate(recs) if r[0] == 'res']
     host_rows = [j for j, r in enumerate(recs) if r[0] == 'host']
 
@@ -747,22 +809,49 @@ def random_rotate_and_resize_batched(X, Y, scale_range=1., gamma_range=(.75, 2.5
             tries += M
             LAST_REDRAW_ROUNDS += 1
 
-    lbl = _mode_filter(lbl.view(N, *tyx))                                          # commutes with the flips
     gd = _geo_to(g, device)
+    graph = reach_K is not None
+    if not graph:
+        lbl = _mode_filter(lbl.view(N, *tyx))                                      # commutes with the flips
     if not host_rows:
         src = _arena_src(cache, recs, res_rows, device)
-        img = _warp_images(src, _source_coords(out, gd, src), nchan)                # (N, C, P)
+        x = _source_coords(out, gd, src)
+        img = _warp_images(src, x, nchan)                                           # (N, C, P)
+        if graph:
+            G = _warp_graph(cache.words.view(-1, cache.nw), cache.local, src, x, tyx, reach_K, reach_interp)
     else:
         img = torch.empty(N, nchan, P, dtype=torch.float32, device=device)
+        G = None
         for rows, is_res in ((res_rows, True), (host_rows, False)):
             if not rows:
                 continue
             src = (_arena_src(cache, recs, rows, device) if is_res else
                    _window_src(recs, rows, _geo_rows(g, rows), tyx, device, True))
             rows_t = torch.as_tensor(rows, device=device)
-            img[rows_t] = _warp_images(src, _source_coords(out, _geo_rows(gd, rows_t), src), nchan)
-    img = _intensity_augment(img, lbl, gd['flip'], fg, max_shift_t, tyx, gamma_range)
-    return Result(images=img.view(N, nchan, *tyx), labels=lbl.float(), scale=gd['scale'].mean(), meta=None)
+            x = _source_coords(out, _geo_rows(gd, rows_t), src)
+            img[rows_t] = _warp_images(src, x, nchan)
+            if graph:
+                if is_res:
+                    w, loc = cache.words.view(-1, cache.nw), cache.local
+                else:       # one offset per pixel: the uploaded image windows are laid out (nchan, h, w)
+                    w = _window_reach(recs, rows, _geo_rows(g, rows), tyx, device)
+                    loc = _aw._local9(w.T, reach_K)
+                    src = dict(src, lbl_base=src['img_base'] // nchan)
+                part = _warp_graph(w, loc, src, x, tyx, reach_K, reach_interp).sources()
+                part = [t for t in (part.Rp, part.yp, part.xp, part.uy, part.ux) if t is not None]
+                if G is None:
+                    G = tuple(torch.empty((N,) + t.shape[1:], dtype=t.dtype, device=device) for t in part)
+                for dst, t in zip(G, part):
+                    dst[rows_t] = t
+        if graph:       # crops of images that are not on the GPU: their windows are resampled here, group by group
+            G = _aw.GraphSources(*G[:3], reach_K, *G[3:])
+    diam = None
+    if graph:
+        d0 = np.array([r[1][6] if r[0] == 'res' else r[7] for r in recs], np.float32)
+        diam = _to_dev(d0, device) * gd['scale'].mean(1)
+    img = _intensity_augment(img, lbl, gd['flip'], fg, max_shift_t, tyx, gamma_range, diam)
+    labels = G if graph else lbl.float()
+    return Result(images=img.view(N, nchan, *tyx), labels=labels, scale=gd['scale'].mean(), meta=None)
 
 
 class BatchedAugment:
@@ -776,14 +865,16 @@ class BatchedAugment:
     def __init__(self, dataset, device, budget_bytes=None):
         self.ds = dataset
         self.device = torch.device(device)
-        self.cache = GpuSourceCache(self.device, budget_bytes)
+        self.K = dataset._reach_K if getattr(dataset, 'graph_aug', False) else None      # graph route
+        self.cache = GpuSourceCache(self.device, budget_bytes, reach_K=self.K)
 
     def __call__(self, inds, images=None, labels=None):
-        """Returns ``(images, masks)``: a float32 device tensor ``(N, nchan, *tyx)`` and float32 numpy labels."""
+        """Returns ``(images, masks)``: a float32 device tensor ``(N, nchan, *tyx)`` and float32 numpy labels
+        (graph route: a ``SourceBatch`` or ``GraphSources`` on the device)."""
         ds = self.ds
         inds = list(inds)
         need = self.cache.missing(inds)
-        X = Y = st = None
+        X = Y = st = R = None
         if need:
             if images is not None:
                 got = {i: (a, b) for i, a, b in zip(inds, images, labels)}
@@ -791,7 +882,7 @@ class BatchedAugment:
                 imgs, lbls = ds._get_batch_arrays(need)
                 got = dict(zip(need, zip(imgs, lbls)))
             stcache = ds.__dict__.setdefault('_aug_stats', {})
-            X, Y, st = [], [], []
+            X, Y, st, R = [], [], [], []
             for i in inds:
                 if i in got and i in need:
                     a, b = got[i]
@@ -802,13 +893,16 @@ class BatchedAugment:
                     X.append(a)
                     Y.append(b)
                     st.append(s)
+                    R.append(None if self.K is None else ds._get_reach(i, b, ds.links[i]))
                 else:
                     X.append(None)
                     Y.append(None)
                     st.append(None)
+                    R.append(None)
         rsc = np.array([ds.rescale_factor[i] for i in inds]) if ds.do_rescale else None
         res = random_rotate_and_resize_batched(
             X, Y, scale_range=ds.scale_range, gamma_range=ds.gamma_range, tyx=ds.tyx, do_flip=ds.do_flip,
             rescale_factor=rsc, inds=inds, nchan=ds.nchan, allow_blank_masks=ds.allow_blank_masks,
-            device=self.device, stats=st, cache=self.cache)
-        return res.images, res.labels.cpu().numpy()
+            device=self.device, stats=st, cache=self.cache, reach=R, reach_K=self.K,
+            reach_interp=getattr(ds, 'graph_interp', 'vote'))
+        return res.images, (res.labels.cpu().numpy() if self.K is None else res.labels)

@@ -1,6 +1,6 @@
 """The Triton affinity / boundary kernels (core/affinity_triton.py) against the torch code they replace.
 
-Every comparison is exact (boolean tensors, torch.equal). CUDA only.
+Every comparison is exact (boolean tensors, torch.equal). NVIDIA (Triton) or Apple (Metal) GPU.
 """
 import itertools
 
@@ -11,11 +11,9 @@ import torch
 from omnipose.core import affinity as A
 from omnipose.core import affinity_triton as AT
 
-pytestmark = pytest.mark.skipif(
-    not (torch.cuda.is_available() and AT.available() and torch.version.hip is None),
-    reason="needs an NVIDIA GPU and Triton")
+from gpu_device import DEV, needs_cuda, needs_kernels
 
-DEV = torch.device("cuda")
+pytestmark = needs_kernels
 
 
 def steps_for(nd):
@@ -204,6 +202,7 @@ def test_boundary_on_arbitrary_affinity(nsteps, shape):
         assert torch.equal(A.affinity_to_boundary_gpu(aff, fg), ref)
 
 
+@needs_cuda
 def test_cuda_graph_capture():
     """No host syncs on the regular-seam, no-link path: capturable and replayable."""
     rng = np.random.default_rng(1)

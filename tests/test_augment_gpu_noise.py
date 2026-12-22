@@ -4,13 +4,14 @@ import numpy as np
 import pytest
 import torch
 
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+from gpu_device import DEV, needs_gpu
+
+pytestmark = needs_gpu
 
 from opensimplex import OpenSimplex  # noqa: E402
 
 from omnipose.transforms import augment_gpu as ag  # noqa: E402
 
-DEV = torch.device("cuda")
 TOL = 1e-7          # float32 rounding of values in [-1, 1] (half an ulp near 1 is 6e-8)
 SEEDS = [0, 1, 3, 2 ** 31 - 1, 123456789012345, 2 ** 63 - 1, 2 ** 64 + 5, -1, -987654321, -(2 ** 70)]
 SCALES = [2.0, 2.5, 3.0, 7.3, 10.0, 33.3, 64.0, 200.0]
@@ -42,5 +43,5 @@ def test_augment_gpu_field_equals_cpu_formula(tyx):
         for c in range(C):
             ref = _cpu_illumination(tyx, float(fs[n, c]), seeds[n * C + c])
             ref = np.flip(ref, dims) if dims else ref                                  # the CPU path flips after
-            np.testing.assert_allclose(field[n, c], ref, rtol=0, atol=1e-6)
+            np.testing.assert_allclose(field[n, c], ref, rtol=0, atol=1e-6 if DEV.type == "cuda" else 2e-4)
     assert field.min() >= 0 and field.max() <= 1

@@ -1,5 +1,5 @@
 """The Triton eikonal step (core/eikonal_triton.py) against the torch step it replaces, and the full solve
-with and without it. Needs an NVIDIA GPU with Triton."""
+with and without it. Needs an NVIDIA GPU with Triton, or an Apple GPU."""
 import pytest
 import torch
 
@@ -7,10 +7,12 @@ from omnipose import utils
 from omnipose.core import eikonal_triton as ET
 from omnipose.core import fields as FL
 
-pytestmark = pytest.mark.skipif(not (torch.cuda.is_available() and ET.available()), reason="needs CUDA and Triton")
+from gpu_device import DEV, needs_kernels
+
+pytestmark = needs_kernels
 
 
-def _setup(nd, shape, L, seed=0, dev="cuda"):
+def _setup(nd, shape, L, seed=0, dev=DEV):
     dev = torch.device(dev)
     g = torch.Generator(device=dev).manual_seed(seed)
     steps_np, inds, _, fact, _ = utils.kernel_setup(nd)
@@ -98,7 +100,7 @@ def _assert_flows_close(got, ref, rel=1e-5, max_deg=1e-3):
     flow is not negligible; exactly the same zero vectors."""
     scale = ref.norm(dim=0).max().item()
     assert (got - ref).abs().max().item() <= rel * scale
-    g, r = got.double(), ref.double()
+    g, r = got.cpu().double(), ref.cpu().double()
     gn, rn = g.norm(dim=0), r.norm(dim=0)
     assert torch.equal(gn == 0, rn == 0)
     sel = rn > 1e-3 * scale
@@ -151,7 +153,7 @@ def test_flows_end_to_end_match_torch(nd, side, nsample, monkeypatch):
     from omnipose.core import flows as F
     batch = np.stack(_rect_labels(nd, side, nsample, seed=4))
     flat, _, _, shape, dL = F.concatenate_labels(batch, [None] * nsample, nsample, compute_indices=False)
-    cl = torch.tensor(flat.reshape(shape).astype(np.int32), device="cuda")
+    cl = torch.tensor(flat.reshape(shape).astype(np.int32), device=DEV)
     with _highest():
         monkeypatch.setenv("OMNI_EIKONAL_TRITON", "0")
         monkeypatch.setattr(FL, "_GRID_EPS", -1.0)     # fixed 50 iterations on the torch path too
@@ -173,7 +175,7 @@ def test_torch_path_stops_early(nd, side, monkeypatch):
     lab = np.zeros((2 * side,) + (side,) * (nd - 1), np.int32)
     lab[(slice(3, side - 3),) + (slice(3, side - 3),) * (nd - 1)] = 1      # one big square per crop
     lab[(slice(side + 5, 2 * side - 2),) + (slice(2, side - 8),) * (nd - 1)] = 2
-    cl = torch.tensor(lab, device="cuda")
+    cl = torch.tensor(lab, device=DEV)
     aff = A.compute_affinity_gpu(cl, np.array(steps), seam_ends=ends, seam_starts=starts)
     T0 = aff.any(0).float()
     center = len(steps) // 2
