@@ -151,9 +151,10 @@ def test_graphed_flow_labels_are_exact():
     assert len(gf.graphs) == 1
 
 
-@pytest.mark.parametrize("kw, batched", [({"graph_aug": True}, True), ({"graph_aug": True, "cuda_graph": True}, True), ({"graph_aug": True, "gpu_augment": False}, False), ({}, False)])
+@pytest.mark.parametrize("kw, batched", [({"graph_aug": True}, True), ({"graph_aug": True, "cuda_graph": True}, True), ({"graph_aug": True, "gpu_augment": False}, False),
+                                         ({}, True), ({"graph_aug": False}, False)])
 def test_training_defaults(kw, batched, monkeypatch):
-    """2D training on a GPU takes the batched path by default when the graph route is on, with linked cells."""
+    """2D training takes the graph route by default, and on a GPU the batched path, with linked cells."""
     from omnipose.models import OmniModel
     kinds = []
     orig = ag.BatchedAugment.__call__
