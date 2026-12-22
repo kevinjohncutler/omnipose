@@ -141,7 +141,7 @@ def test_backward_runs_and_params_get_grads():
     net = EquivariantUnetND([1, 16, 32], 4, 3, dim=2, group='d4')
     y, _ = net(torch.randn(2, 1, 16, 16))
     y.square().mean().backward()
-    assert all(p.grad is not None for p in net.parameters())
+    assert all(p.grad is not None for p in net.parameters() if p.requires_grad)      # all but the input scale
 
 
 def test_omnimodel_builds_saves_and_reloads_eq_unet(tmp_path):
@@ -240,7 +240,7 @@ def test_torch_and_ndtorch_backends_match(device, dim, group):
     ya.square().mean().backward()
     yb.square().mean().backward()
     for (n, pa), pb in zip(a.named_parameters(), b.parameters()):
-        assert torch.allclose(pa.grad, pb.grad, atol=1e-5, rtol=1e-4), n
+        assert not pa.requires_grad or torch.allclose(pa.grad, pb.grad, atol=1e-5, rtol=1e-4), n
 
 
 @needs_ndtorch
@@ -319,7 +319,7 @@ def test_gradients_bit_identical_across_runs(dim):
     for _ in range(3):
         net.zero_grad(set_to_none=True)
         net(x)[0].square().mean().backward()
-        grads.append(torch.cat([p.grad.flatten() for p in net.parameters()]))
+        grads.append(torch.cat([p.grad.flatten() for p in net.parameters() if p.requires_grad]))
     torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = saved
     assert torch.equal(grads[0], grads[1]) and torch.equal(grads[0], grads[2])
 

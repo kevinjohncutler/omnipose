@@ -54,6 +54,16 @@ def batchconv(in_channels, out_channels, kernel_size, dim, dilation, relu=True):
 
     return nn.Sequential(*layers)
 
+def fix_input_scale(norm, in_channels):
+    """Leave the scale of a one-channel input's batch norm out of training.
+
+    That scale is one number multiplying the image. The convolution after it feeds another batch norm, which cancels
+    its size, so the loss does not depend on it and it drifted; when it crossed zero the image contrast inverted and
+    the loss jumped 5 to 20 times, for about 80 steps. The value itself is kept, so saved models behave as before."""
+    if in_channels == 1:
+        norm.weight.requires_grad_(False)
+
+
 class resdown(nn.Module):
     def __init__(self, in_channels, out_channels, sz, dim, dilation):
         super().__init__()
@@ -68,6 +78,7 @@ class resdown(nn.Module):
                 self.conv.add_module('conv_%d'%t, batchconv(in_channels, out_channels, sz, dim, dilation))
             else:
                 self.conv.add_module('conv_%d'%t, batchconv(out_channels, out_channels, sz, dim, dilation))
+        fix_input_scale(self.conv[0][0], in_channels)     # not proj: its size matters, so it has no jump at zero
                 
     def forward(self, x):
         x = self.proj(x) + self.conv[1](self.conv[0](x))
@@ -83,6 +94,7 @@ class convdown(nn.Module):
                 self.conv.add_module('conv_%d'%t, batchconv(in_channels, out_channels, sz, dim, dilation))
             else:
                 self.conv.add_module('conv_%d'%t, batchconv(out_channels, out_channels, sz, dim, dilation))
+        fix_input_scale(self.conv[0][0], in_channels)
                 
     def forward(self, x):
         x = self.conv[0](x)
