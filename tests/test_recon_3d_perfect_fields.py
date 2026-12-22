@@ -91,6 +91,55 @@ def test_3d_perfect_fields_recover_every_cell(scene, affinity_seg):
     assert ious.min() >= 0.9, f"IoU per cell {np.round(ious, 3)}"
 
 
+def _interlocking_scene(n=80, r=14, amp=0.3, seed=0):
+    """Confluent cells with curved, interlocking walls: nearest-seed cells in smoothly warped coordinates."""
+    from scipy.ndimage import gaussian_filter
+    from scipy.spatial import cKDTree
+    from skimage.measure import label
+    g = np.random.default_rng(seed)
+    pos = np.stack(np.mgrid[:n, :n, :n], -1).astype(np.float32)
+    warp = np.stack([gaussian_filter(g.normal(size=(n,) * 3), r * 0.35, mode="wrap") for _ in range(3)], -1)
+    warp *= amp * r / warp.std()
+    seeds = g.uniform(0, n, (int(n ** 3 / (4 / 3 * np.pi * r ** 3)), 3))
+    lab = cKDTree(seeds).query((pos + warp).reshape(-1, 3))[1].reshape((n,) * 3) + 1
+    pieces = label(lab, connectivity=1)          # the warp can cut a cell; every sizable piece is a cell
+    size = np.bincount(pieces.ravel())
+    keep = np.flatnonzero(size >= 500)
+    lut = np.zeros(len(size), np.int32)
+    lut[keep] = np.arange(1, len(keep) + 1)
+    return lut[pieces]
+
+
+@pytest.fixture(scope="module")
+def interlocking():
+    lab = _interlocking_scene(amp=0.15)
+    return (lab,) + _perfect_fields(lab)
+
+
+def _damp_as(monkeypatch, exponent):
+    from omnipose.core import steps
+    monkeypatch.setattr(steps, "step_factor", lambda t, dim=2: (1 + t) ** exponent)
+
+
+def test_step_factor_scales_with_dimension():
+    from omnipose.core.fields import step_factor
+    for t in (0, 1, 8, 99):
+        assert step_factor(t) == step_factor(t, 2) == 1 + t
+        assert step_factor(t, 3) == pytest.approx((1 + t) ** 0.5)
+
+
+@pytest.mark.parametrize("use_gpu", [True, False], ids=["sparse", "steps_batch"])
+def test_3d_defaults_do_not_merge_interlocking_cells(interlocking, use_gpu, monkeypatch):
+    """Library defaults: large cells with curved walls merged into one mask when 3D used the 2D damping, 1 / t."""
+    lab, flows, dist = interlocking
+    kw = dict(dim=3, nclasses=2, omni=True, use_gpu=use_gpu, device=torch.device("cpu"))
+    ious, _ = _match(lab, np.asarray(core.compute_masks(flows, dist, **kw)[0]).astype(np.int32))
+    _damp_as(monkeypatch, 1)
+    old, _ = _match(lab, np.asarray(core.compute_masks(flows, dist, **kw)[0]).astype(np.int32))
+    assert (old >= 0.8).mean() < 0.8, "the scene no longer shows the merging this test guards against"
+    assert (ious >= 0.8).mean() >= 0.9, f"IoU per cell {np.round(ious, 2)}"
+
+
 def test_sink_rule_does_not_join_diverging_pair():
     """Two voxels whose flows point away from each other must not be joined, even if both are sinks."""
     from omnipose import utils
@@ -132,3 +181,19 @@ def test_flow_threshold_keeps_cells_cut_by_the_image_edge(dim, affinity_seg):
                              flow_threshold=0.4, device=torch.device("cpu"))
     ious, npred = _match(lab, np.asarray(out[0]).astype(np.int32))
     assert npred == 3 and ious.min() >= 0.9, f"{npred} masks for 3 cells, IoU {np.round(ious, 2)}"
+
+
+def test_3d_defaults_keep_dividing_cells_whole(monkeypatch):
+    """Too little damping carries the two halves of a deeply constricted cell apart, which splits it."""
+    n, r = 44, 5.955
+    axis = np.array([-0.3954, -0.807, 0.4387])
+    pos = np.stack(np.mgrid[:n, :n, :n], -1) - n // 2
+    s = np.linspace(-0.5, 0.5, 160)[::2] * 5 * r
+    radius = r * (1 - 0.7 * np.exp(-(s / (0.55 * r)) ** 2))        # waist 30% of the full width
+    lab = (np.min([np.linalg.norm(pos - c * axis, axis=-1) - q for c, q in zip(s, radius)], 0) < 0).astype(np.int32)
+    flows, dist = _perfect_fields(lab)
+    kw = dict(dim=3, nclasses=2, omni=True, use_gpu=True, device=torch.device("cpu"))
+    count = lambda: len(np.unique(np.asarray(core.compute_masks(flows, dist, **kw)[0]))) - 1
+    assert count() == 1
+    _damp_as(monkeypatch, 0)
+    assert count() > 1, "the cell no longer shows the split this guards against"
