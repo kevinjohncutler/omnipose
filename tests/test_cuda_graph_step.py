@@ -122,7 +122,7 @@ def test_channels_last_graphed_matches_eager_and_channels_first(deterministic, a
 def test_channels_last_auto_choice():
     """None picks the measured order: channels-last for autocast, channels-first for fp32; never off CUDA."""
     model = make_model(amp=True)
-    assert train_mod._use_channels_last(model, None) is True
+    assert train_mod._use_channels_last(model, None) is (torch.cuda.get_device_capability() >= (8, 0))      # Turing: channels-first in 2D
     model.autocast = False
     assert train_mod._use_channels_last(model, None) is False
     assert train_mod._use_channels_last(model, True) is True
