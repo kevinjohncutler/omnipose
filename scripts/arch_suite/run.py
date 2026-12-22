@@ -414,6 +414,9 @@ def main():
     ap.add_argument("--gpus", default=None,
                     help="multi-GPU training (DistributedDataParallel): a count (2) or device ids (0,1); "
                          "--batch_size is per GPU")
+    ap.add_argument("--graph_aug", action="store_true",
+                    help="augment the affinity graph instead of labels + links (core.affinity_warp; 2D, not with "
+                         "--gpu_augment)")
     ap.add_argument("--gpu_augment", action="store_true",
                     help="batched GPU augmentation in the main process (transforms.augment_gpu; NVIDIA)")
     ap.add_argument("--symmetry_weight", type=float, default=None, help="default: per dataset")
@@ -579,7 +582,7 @@ def main():
                     save_path=None, learning_rate=a.lr, n_epochs=a.epochs, batch_size=a.batch_size,
                     num_workers=a.num_workers or 0, min_train_masks=0, SGD=not a.radam, do_rescale=False, tyx=tyx,
                     do_autocast=a.amp, symmetry_weight=a.symmetry_weight,
-                    cuda_graph=a.cuda_graph, gpu_augment=a.gpu_augment, gpus=parse_gpus(a.gpus))
+                    cuda_graph=a.cuda_graph, gpu_augment=a.gpu_augment, graph_aug=a.graph_aug, gpus=parse_gpus(a.gpus))
         total = time.time() - t_start
         if torch.cuda.is_available():
             state["train_peak"] = max(state["train_peak"], torch.cuda.max_memory_allocated())
