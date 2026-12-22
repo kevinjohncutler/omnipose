@@ -67,19 +67,28 @@ It is best for reproducibility to explicitly choose hyperparameters at runtime r
 
 :header-2:`Faster training`
 ---------------------------
-These options need an NVIDIA GPU. For 2D training, a good starting point is ``--amp --cuda_graph --gpu_augment``. 
+These options need a GPU. For 2D training on an NVIDIA GPU, a good starting point is ``--amp --cuda_graph --gpu_augment``. On a Mac, ``--gpu_augment`` works too. 
+
+:bash:`--ndtorch`, :bash:`--no-ndtorch` 
+    trains with the faster layers of the `ndtorch <https://github.com/kevinjohncutler/ndtorch>`_ package. On by default when it is installed (``pip install "omnipose[fast]"``). The saved model is the same kind of PyTorch model either way. 
 
 :bash:`--amp`, :bash:`--no-amp` 
     turn mixed precision on or off. It is on by default in 3D and off in 2D. In our tests it matched the quality of full precision in both. 
 
 :bash:`--cuda_graph` 
-    records each training step once and replays it, which removes most of the CPU's work. It helps most in 2D with :bash:`--amp`. 
+    (NVIDIA) records each training step once and replays it, which removes most of the CPU's work. It helps most in 2D with :bash:`--amp`. 
 
 :bash:`--gpu_augment` 
     augments whole batches on the GPU and keeps the training images there. This is often the largest saving in 2D. 
 
+:bash:`--graph_aug` 
+    (2D) transforms the affinity graph of each image instead of its labels and links, which keeps cells that touch themselves intact. 
+
+:bash:`--compile`, :bash:`--no-compile` 
+    runs the network through ``torch.compile``. On by default on a Mac for runs of at least 1000 steps, and off on NVIDIA GPUs, where it was slower together with ndtorch. The first run with new settings takes longer to start. 
+
 :bash:`--gpus` 
-    trains on several GPUs: a count (``--gpus 2``) or device numbers (``--gpus 0,1``). :bash:`--batch_size` applies to each GPU and the learning rate is not rescaled, so two GPUs take half as many steps per epoch. Without this option, a machine with several GPUs uses DataParallel if a quick test shows it is faster than one GPU. 
+    (NVIDIA) trains on several GPUs: a count (``--gpus 2``) or device numbers (``--gpus 0,1``). :bash:`--batch_size` applies to each GPU and the learning rate is not rescaled, so two GPUs take half as many steps per epoch. Without this option, a machine with several GPUs uses DataParallel if a quick test shows it is faster than one GPU. 
 
 :header-2:`Model saving`
 ---------------------------

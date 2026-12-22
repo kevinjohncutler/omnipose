@@ -169,13 +169,20 @@ def get_arg_parser():
     training_args.add_argument("--cuda_graph", action="store_true",
                                help="Run each training step's forward, loss, and backward as a CUDA graph (NVIDIA "
                                     "GPUs), captured once per input shape. Helps most on short steps (2D, --amp).")
+    training_args.add_argument("--compile", action=argparse.BooleanOptionalAction, default=None,
+                               help="Run the network through torch.compile while training. On by default on Apple GPUs for "
+                                    "runs of at least 1000 steps, off on NVIDIA.")
+    training_args.add_argument("--ndtorch", action=argparse.BooleanOptionalAction, default=None,
+                               help="Train with ndtorch's Metal and Triton kernels in place of PyTorch's layers. On by "
+                                    "default when ndtorch is installed; --no-ndtorch switches it off.")
     training_args.add_argument("--gpus", default=None, type=str,
                                help="Train on several GPUs with DistributedDataParallel, one process per GPU: a "
                                     "count (2) or device ids (0,1). --batch_size is per GPU. 1 = one GPU, no "
                                     "automatic DataParallel.")
-    training_args.add_argument("--gpu_augment", action="store_true",
+    training_args.add_argument("--gpu_augment", action=argparse.BooleanOptionalAction, default=None,
                                help="Augment each batch on the GPU in the main process, batched, with the training "
-                                    "images kept on the GPU; dataloader workers only fetch arrays (NVIDIA GPUs).")
+                                    "images kept on the GPU; dataloader workers only fetch arrays (NVIDIA and Apple GPUs). "
+                                    "On by default with --graph_aug; --no-gpu_augment switches it off.")
     training_args.add_argument("--sym_kernels", action="store_true",
                                help="Enforce symmetric convolution kernels after each optimizer step.")
     training_args.add_argument("--symmetry_weight", default=0.0, type=float,
@@ -184,8 +191,8 @@ def get_arg_parser():
     training_args.add_argument("--affinity_field", action="store_true",
                                help="Use summed affinity instead of distance field.")
     training_args.add_argument("--graph_aug", action=argparse.BooleanOptionalAction, default=None,
-                               help="Augment the affinity graph directly instead of labels + links (2D, without "
-                                    "--gpu_augment). Off by default; keeps self-contact boundaries under scaling.")
+                               help="Augment the affinity graph directly instead of labels + links. 2D only, "
+                                    "off by default.")
     training_args.add_argument("--graph_interp", default="vote", choices=["vote", "nearest"],
                                help="With --graph_aug: how the graph is resampled. vote: coverage vote over the four "
                                     "source pixels around each sample point; nearest: nearest neighbor.")
