@@ -58,7 +58,7 @@ def train(self, train_data, train_labels, train_links=None,
           save_path=None, save_every=100, save_each=False,
           learning_rate=0.2, n_epochs=500, momentum=0.9, SGD=True,
           weight_decay=0.00001, batch_size=8, num_workers=-1, nimg_per_epoch=None,
-          do_rescale=True, min_train_masks=5, netstr=None, tyx=None, timing=False, do_autocast=None,
+          do_rescale=False, min_train_masks=5, netstr=None, tyx=None, timing=False, do_autocast=None,
           affinity_field=False, sym_kernels=False,
           symmetry_weight=0.0, compile=False, graph_aug=False, graph_clean="blocks", graph_interp="vote",
           cuda_graph=False, gpu_augment=False, gpus=None, channels_last=None, **kwargs):
@@ -127,10 +127,9 @@ def train(self, train_data, train_labels, train_links=None,
             minimum number of images to train on per epoch, 
             with a small training set (< 8 images) it may help to set to 8
 
-        do_rescale: bool (default, True)
-            whether or not to rescale images to diam_mean during training, 
-            if True it assumes you will resize your images accordingly at evaluation,
-            if False it will try to train the model to be scale-invariant (works worse)
+        do_rescale: bool (default, False)
+            Deprecated. Rescale each training image by its median cell diameter to diam_mean. Omnipose models are
+            trained without it (the augmentation draws scales from scale_range instead).
 
         min_train_masks: int (default, 5)
             minimum number of masks an image must have to use in training set
@@ -195,7 +194,7 @@ def train(self, train_data, train_labels, train_links=None,
         do_rescale = bool(kwargs.pop("rescale"))
 
     if do_rescale:
-        models_logger.info(f'Training with rescale = {do_rescale:.2f}')
+        models_logger.warning('do_rescale=True: rescaling training images by cell diameter is deprecated and off by default')
 
     # Shallow-copy caller's lists so normalization and format_labels never mutate them.
     # Elements (numpy arrays) are replaced, not modified in-place, so a list copy suffices.
@@ -1044,7 +1043,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                test_links=None, save_path=None, save_every=100, save_each=False,
                learning_rate=0.2, n_epochs=500, momentum=0.9, weight_decay=0.00001,
                SGD=True, batch_size=8, num_workers=-1, nimg_per_epoch=None,
-               do_rescale=True, affinity_field=False,
+               do_rescale=False, affinity_field=False,
                netstr=None, do_autocast=None, tyx=None, timing=False,
                sym_kernels=False,
                symmetry_weight=0.0, compile=False,

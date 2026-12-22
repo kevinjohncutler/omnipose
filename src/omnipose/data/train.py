@@ -70,7 +70,7 @@ class train_set(torch.utils.data.Dataset):
         self.gamma_range = [0.75, 2.5]
 
         # Rescale factors
-        do_rescale = getattr(self, 'do_rescale', getattr(self, 'rescale', True))
+        do_rescale = getattr(self, 'do_rescale', getattr(self, 'rescale', False))
         self.do_rescale = bool(do_rescale)
         self.rescale_factor = (
             self.diam_train / self.diam_mean if self.do_rescale
