@@ -85,7 +85,7 @@ These options need a GPU. For 2D training on an NVIDIA GPU, a good starting poin
     (2D) transforms the affinity graph of each image instead of its labels and links, which keeps cells that touch themselves intact. 
 
 :bash:`--compile`, :bash:`--no-compile` 
-    runs the network through ``torch.compile``. On by default on a Mac for runs of at least 1000 steps, and off on NVIDIA GPUs, where it was slower together with ndtorch. The first run with new settings takes longer to start. 
+    runs the network through ``torch.compile``. On by default for long runs: at least 5000 training steps in 2D on an NVIDIA GPU, or 1000 on a Mac. It is off in 3D on NVIDIA GPUs. The first run with new settings takes up to two minutes longer to start. 
 
 :bash:`--gpus` 
     (NVIDIA) trains on several GPUs: a count (``--gpus 2``) or device numbers (``--gpus 0,1``). :bash:`--batch_size` applies to each GPU and the learning rate is not rescaled, so two GPUs take half as many steps per epoch. Without this option, a machine with several GPUs uses DataParallel if a quick test shows it is faster than one GPU. 

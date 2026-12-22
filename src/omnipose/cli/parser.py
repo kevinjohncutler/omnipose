@@ -170,8 +170,8 @@ def get_arg_parser():
                                help="Run each training step's forward, loss, and backward as a CUDA graph (NVIDIA "
                                     "GPUs), captured once per input shape. Helps most on short steps (2D, --amp).")
     training_args.add_argument("--compile", action=argparse.BooleanOptionalAction, default=None,
-                               help="Run the network through torch.compile while training. On by default on Apple GPUs for "
-                                    "runs of at least 1000 steps, off on NVIDIA.")
+                               help="Run the network through torch.compile while training. On by default for long runs: "
+                                    "5000 steps in 2D on NVIDIA GPUs, 1000 on a Mac. Off in 3D on NVIDIA.")
     training_args.add_argument("--ndtorch", action=argparse.BooleanOptionalAction, default=None,
                                help="Train with ndtorch's Metal and Triton kernels in place of PyTorch's layers. On by "
                                     "default when ndtorch is installed; --no-ndtorch switches it off.")

@@ -173,11 +173,11 @@ def train(self, train_data, train_labels, train_links=None,
             already initialized process group (torchrun), each process trains as its rank without spawning.
 
         compile: None or bool (default, None)
-            run the network through torch.compile while training (eval stays uncompiled). None: on for runs of at least 1000
-            steps on an Apple GPU (network step 1.2x to 1.4x faster on an M5 Max), off on NVIDIA, where it slowed 2D
-            mixed-precision training with ndtorch. The first run with a given batch and crop size, precision, GPU, and
-            PyTorch version compiles for 10 to 25 s on a Mac and up to about 2 minutes on NVIDIA; the result is kept in
-            ~/.cache/torch/inductor and later runs start in seconds.
+            run the network through torch.compile while training (eval stays uncompiled), with every batch full. None: on
+            for runs long enough to pay for the first compile (_COMPILE_AFTER: 5000 steps in 2D on NVIDIA, 1000 on a Mac),
+            off in 3D on NVIDIA. The first run with a given batch and crop size, precision, GPU, and PyTorch version compiles
+            for 10 to 25 s on a Mac and up to about 2 minutes on NVIDIA; the result is kept in ~/.cache/torch/inductor and
+            later runs start in seconds.
 
         ndtorch: None or bool (default, None)
             train with ndtorch's convolution, batch-norm, and upsampling kernels (Metal and Triton) in place of
@@ -330,29 +330,19 @@ def _use_ndtorch(self, requested):
     return True
 
 
-# Training steps after which compiling has paid for itself, even from an empty cache (measured, rounded up). NVIDIA is not here:
-# in real 2D mixed-precision training, compiling made ndtorch's layers slower on both cards tried (RTX 5060 Ti 1.72 to 2.04 s per
-# epoch, TITAN RTX 2.31 to 2.60), although the network step alone, channels-first, was faster.
-_COMPILE_AFTER = {'mps': 1000}
+# Steps after which compiling has paid for itself even from an empty cache (measured, rounded up), by device and dimension. 2D mixed
+# precision with ndtorch 0.2.1, seconds per epoch, best memory order: RTX 5060 Ti 1.73 to 1.55, TITAN RTX 2.29 to 1.86. 3D on NVIDIA
+# is not here: a compiled channels-last step was slower on the RTX 5060 Ti (52 to 58 ms).
+_COMPILE_AFTER = {('cuda', 2): 5000, ('mps', 2): 1000, ('mps', 3): 1000}
 
 
 def _use_compile(self, requested, steps):
-    """Resolve train(compile=...): None compiles runs of at least _COMPILE_AFTER steps on an Apple GPU."""
+    """Resolve train(compile=...): None compiles runs of at least _COMPILE_AFTER steps where torch.compile works."""
     if requested is not None:
         return bool(requested)
-    return steps >= _COMPILE_AFTER.get(self.device.type, float('inf'))
-
-
-def _let_compile_cache_ndtorch():
-    """PyTorch does not cache traces that contain a custom autograd function (ndtorch's convolutions), so every compiled run
-    would repeat that part of the work (15 s instead of 8 s to start on a TITAN RTX). The cache key covers the function's
-    forward and backward (tests/test_compile_cache.py), so it is safe to allow."""
-    try:
-        from torch._functorch.autograd_function import autograd_function_apply
-        if hasattr(autograd_function_apply, '_cacheable'):
-            autograd_function_apply._cacheable = True
-    except ImportError:
-        pass
+    from ..core.fields import _inductor_compiles_for
+    return (steps >= _COMPILE_AFTER.get((self.device.type, self.dim), float('inf'))
+            and (self.device.type == 'mps' or _inductor_compiles_for(self.device)))
 
 
 def _channels_last_format(dim):
@@ -367,6 +357,8 @@ def _use_channels_last(self, requested):
         return False
     if requested is not None:
         return bool(requested)
+    if self.dim == 2 and torch.cuda.get_device_capability(self.device) < (8, 0):
+        return False        # Turing and Volta: channels-first is as fast eagerly and 1.16x faster compiled (TITAN RTX)
     return _CHANNELS_LAST_AUTO.get(('amp' if self.autocast else 'fp32', self.dim), False)
 
 
@@ -1258,8 +1250,6 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     _per_epoch = nimg if nimg_per_epoch is None else min(nimg, nimg_per_epoch)
     compile = _use_compile(self, compile, self.n_epochs * -(-_per_epoch // self.batch_size))
     if compile:
-        if self._ndtorch:
-            _let_compile_cache_ndtorch()
         # Point Inductor cache to a persistent directory so compiled Triton
         # kernels survive reboots. The cache is keyed on graph hash + tensor
         # shapes + PyTorch version + GPU model, so stale entries are safe.
@@ -1272,7 +1262,8 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
             'The first run with these settings takes up to a minute to start; the result is kept in %s. '
             'compile=False (--no-compile) switches it off.', _cache_dir
         )
-        self.net = torch.compile(self.net)
+        # one fixed input size: a second size would make PyTorch rebuild the network for variable sizes, which runs slower
+        self.net = torch.compile(self.net, dynamic=False)
 
     # ------------------------------------------------------------------ #
     # Auto-calibrate DataParallel: only engage if it helps at this config
@@ -1466,7 +1457,8 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         nimg_per_epoch=nimg_per_epoch,
         # cuda_graph: every batch full, so one graph serves the whole run (an epoch's smaller last batch would
         # add a second graph plus eager warm-up steps, which in 3D can need more memory than eager training)
-        full_batches=self.cuda_graph,
+        # Same with compile, where a smaller last batch would mean a second compile.
+        full_batches=self.cuda_graph or bool(compile),
         rank=rank, world_size=world,      # multi-GPU: this rank's disjoint shard of every step (always full)
     )
     params = dict(
