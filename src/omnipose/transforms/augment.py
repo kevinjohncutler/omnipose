@@ -125,7 +125,8 @@ def _build_grid_nd(M_inv, offset, s_in, tyx, device, origin=None):
     org_t = params[dim * dim + dim:dim * dim + 2 * dim]
     norms = params[dim * dim + 2 * dim:]
 
-    in_coords = M_t @ out_coords + off_t.unsqueeze(1)                  # (dim, npix)
+    # element by element, not a matrix product: TF32 (matmul precision "high") would cost up to 0.06 px
+    in_coords = sum(M_t[:, k:k + 1] * out_coords[k:k + 1] for k in range(M_t.shape[1])) + off_t.unsqueeze(1)   # (dim, npix)
     in_coords = in_coords - org_t.unsqueeze(1)                         # into the window
 
     # Normalize each spatial dim to [-1, 1]

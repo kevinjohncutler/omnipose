@@ -427,8 +427,8 @@ def _gradient_grid(T: torch.Tensor,
     # On NVIDIA GPUs: two Triton kernels (finite differences, then the coherence weighting) that read the
     # neighbors directly instead of stacking 3^D shifted copies of T and of mu: 6.0 ms -> 0.07 ms of GPU time
     # on a 64^3 x 4 batch (RTX 4090), 0.41 -> 0.013 ms on 224^2 x 8. Same values to float32 rounding. They
-    # compute in full float32, whereas the matmul below runs in TF32 under set_float32_matmul_precision('high')
-    # (networks/precision.py sets it), which moved some 2D flows by up to 1e-4. They assume the
+    # compute in full float32, whereas the matmul below would run in TF32 under set_float32_matmul_precision('high'),
+    # which moves some 2D flows by up to 1e-4 (networks/precision.py sets "highest"). They assume the
     # kernel_setup(ndim) steps, which flows.py passes.
     from . import eikonal_triton
     if (os.environ.get("OMNI_EIKONAL_TRITON", "1") != "0"

@@ -153,7 +153,8 @@ def test_warp_matches_grid_sample(mode, pad, resident):
         src_i = ag._window_src(recs, [0, 1, 2], g, tyx, DEV, True)
     ours = ag._warp_images(src_i, ag._source_coords(out, gd, src_i), 2).view(3, 2, *tyx)
     lab = ag._warp_labels(src_l, ag._source_coords(out, gd, src_l)).view(3, *tyx)
-    xr = torch.matmul(out, gd["M"].transpose(1, 2)) + gd["off"][:, None, :]    # unmapped full-image coordinates
+    # unmapped full-image coordinates; float64, which TF32 (left on by any test that builds a network) does not touch
+    xr = (torch.matmul(out.double(), gd["M"].double().transpose(1, 2)) + gd["off"][:, None, :]).float()
     norm = 2 * xr / (torch.tensor(shape, device=DEV).float() - 1) - 1
     grid = norm.flip(-1).view(3, *tyx, 2)
     ref = F.grid_sample(torch.as_tensor(img, device=DEV)[None].expand(3, -1, -1, -1), grid, mode="bilinear",
