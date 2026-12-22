@@ -335,7 +335,7 @@ def _draw_geometry(n, S, rescale, tyx_t, scale_range, do_flip, device):
     M = rot.transpose(1, 2) / scale[:, :, None]                     # diag(1/scale) @ rot.T
     rt = torch.rand(n, D, device=device) - 0.5
     c_in = 0.5 * S + rt * (S - tyx_t).clamp(min=0)
-    off = c_in - M @ (0.5 * tyx_t)
+    off = c_in - (M * (0.5 * tyx_t)).sum(-1)                        # sums, not matrix products: see _source_coords
     # padding mode per crop from augment.PAD_MODES (codes: 0 constant, 1 nearest, 2 mirror; 1 and 2 both reflect)
     codes = torch.tensor([{'constant': 0, 'nearest': 1, 'mirror': 2}[m] for m in PAD_MODES], device=device)
     mode = codes[torch.randint(0, len(codes), (n,), device=device)]
@@ -344,7 +344,7 @@ def _draw_geometry(n, S, rescale, tyx_t, scale_range, do_flip, device):
     else:
         flip = torch.zeros(n, D, dtype=torch.long, device=device)
     ff = flip.float()
-    off = off + (M @ ((tyx_t - 1) * ff)[:, :, None]).squeeze(-1)     # output p -> t-1-p on flipped axes
+    off = off + (M * ((tyx_t - 1) * ff)[:, None, :]).sum(-1)         # output p -> t-1-p on flipped axes
     M = M * (1.0 - 2.0 * ff)[:, None, :]
     return dict(M=M, off=off, mode=mode, flip=flip, scale=scale)
 
@@ -352,7 +352,10 @@ def _draw_geometry(n, S, rescale, tyx_t, scale_range, do_flip, device):
 def _source_coords(out, g, src):
     """Source coordinates of every output pixel, padding mode applied with the full source shape, then shifted
     into the source window: (n, P, dim) float32."""
-    x = torch.matmul(out, g['M'].transpose(1, 2)) + g['off'][:, None, :]
+    # element by element, not a matrix product: under TF32 (matmul precision "high") that is off by up to 0.06 px
+    M = g['M']
+    x = torch.stack([sum(out[None, :, k] * M[:, d, k:k + 1] for k in range(out.shape[1])) for d in range(out.shape[1])], -1)
+    x = x + g['off'][:, None, :]
     Sm1 = (src['S_full'] - 1).float()[:, None, :]
     mode = g['mode'].view(-1, 1, 1)
     period = 2 * Sm1.clamp(min=1)
