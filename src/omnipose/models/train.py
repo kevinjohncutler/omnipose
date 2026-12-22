@@ -1,3 +1,5 @@
+import re
+
 from .imports import *
 from . import run_metadata
 
@@ -175,7 +177,8 @@ def train(self, train_data, train_labels, train_links=None,
         compile: None or bool (default, None)
             run the network through torch.compile while training (eval stays uncompiled), with every batch full. None: on
             for runs long enough to pay for the first compile (_COMPILE_AFTER: 5000 steps in 2D on NVIDIA, 1000 on a Mac),
-            off in 3D on NVIDIA. The first run with a given batch and crop size, precision, GPU, and PyTorch version compiles
+            off in 3D on NVIDIA. For runs that would take over an hour on NVIDIA, it is timed against the uncompiled step
+            once per GPU and network instead (models/step_tuning.py), and the faster one is used. The first run with a given batch and crop size, precision, GPU, and PyTorch version compiles
             for 10 to 25 s on a Mac and up to about 2 minutes on NVIDIA; the result is kept in ~/.cache/torch/inductor and
             later runs start in seconds.
 
@@ -194,7 +197,8 @@ def train(self, train_data, train_labels, train_links=None,
         channels_last: None or bool (default, None)
             train with the network's activations and filters in channels-last order (NHWC in 2D, NDHWC in
             3D), the order cuDNN's tensor-core convolutions read and write, so no layout transposes run
-            around each convolution. None picks the faster order measured for the precision and dimension
+            around each convolution. None picks the order timed as faster on this GPU (models/step_tuning.py), or for short runs the
+            one measured for the precision and dimension
             (_CHANNELS_LAST_AUTO: channels-last for 2D and 3D autocast on NVIDIA GPUs, channels-first for fp32,
             where the exact and TF32 kernels are faster channels-first). The network is switched back to
             channels-first when training ends, so evaluation and saved weights are unchanged.
@@ -306,11 +310,19 @@ def _train_step(self, x, lbl, symmetry_weight=0):
 _CHANNELS_LAST_AUTO = {('amp', 2): True, ('amp', 3): True, ('fp32', 2): False, ('fp32', 3): False}
 
 
+# Turing chips without tensor cores (TU116, TU117). They share compute capability 7.5 with the RTX 20 series, so only the name tells
+# them apart. Half precision gains nothing there and is known to give NaN in convolutions.
+_NO_TENSOR_CORES = re.compile(r'GTX 16\d\d|\bMX[45]50\b|\bT(400|500|550|600|1000|1200|2000)\b')
+
+
 def _use_autocast(self, requested):
-    """Resolve train(do_autocast=...): None means mixed precision for 3D on NVIDIA GPUs, fp32 otherwise."""
+    """Resolve train(do_autocast=...): None means mixed precision for 3D on NVIDIA GPUs with tensor cores, fp32 otherwise."""
+    weak = self.device.type == 'cuda' and _NO_TENSOR_CORES.search(torch.cuda.get_device_name(self.device))
     if requested is not None:
+        if requested and weak:
+            models_logger.warning('>>>> mixed precision is unreliable on this GPU (no tensor cores): watch for a NaN loss')
         return bool(requested)
-    use = self.dim == 3 and self.device.type == 'cuda'
+    use = self.dim == 3 and self.device.type == 'cuda' and not weak
     if use:
         models_logger.info('>>>> 3D on an NVIDIA GPU: training with mixed precision (do_autocast=False for fp32)')
     return use
@@ -347,6 +359,17 @@ def _use_compile(self, requested, steps):
 
 def _channels_last_format(dim):
     return torch.channels_last if dim == 2 else torch.channels_last_3d
+
+
+def _compile_cache_dir():
+    """Where torch.compile keeps its results: a directory that survives reboots. Its keys cover the graph, the tensor shapes, the
+    PyTorch version, and the GPU model, so old entries are harmless."""
+    path = os.environ.setdefault('TORCHINDUCTOR_CACHE_DIR', os.path.join(os.path.expanduser('~'), '.cache', 'torch', 'inductor'))
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError:
+        pass
+    return path
 
 
 def _use_channels_last(self, requested):
@@ -1156,15 +1179,6 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                            f'{float(np.max(self.learning_rate)):.4g})')
 
     self.batch_size = batch_size
-    # channels-last before the optimizer exists, so its state (momentum buffers) takes the same order
-    self.channels_last = _use_channels_last(self, channels_last)
-    if self.channels_last:
-        self.net.to(memory_format=_channels_last_format(self.dim))
-        models_logger.info('>>>> channels-last training (NHWC / NDHWC activations and filters)')
-    self._set_optimizer(self.learning_rate[0], momentum, weight_decay, SGD)
-    self._set_criterion()
-
-    # Initialize loss tracking
     self._init_loss_history()
     self.sym_kernels = bool(sym_kernels)
     self.symmetry_weight = float(symmetry_weight)
@@ -1248,19 +1262,31 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     # Optional: compile model with torch.compile (persists after training)
     # ------------------------------------------------------------------ #
     _per_epoch = nimg if nimg_per_epoch is None else min(nimg, nimg_per_epoch)
-    compile = _use_compile(self, compile, self.n_epochs * -(-_per_epoch // self.batch_size))
-    if compile:
-        # Point Inductor cache to a persistent directory so compiled Triton
-        # kernels survive reboots. The cache is keyed on graph hash + tensor
-        # shapes + PyTorch version + GPU model, so stale entries are safe.
-        _cache_dir = os.path.join(os.path.expanduser('~'), '.cache', 'torch', 'inductor')
-        os.makedirs(_cache_dir, exist_ok=True)
-        os.environ.setdefault('TORCHINDUCTOR_CACHE_DIR', _cache_dir)
+    steps = self.n_epochs * -(-_per_epoch // self.batch_size)
+    cache_dir = _compile_cache_dir()
+    # NVIDIA: memory order and compile as timed on this GPU (models/step_tuning.py), else by the fixed rules below
+    if self.device.type == 'cuda' and self.dim in (2, 3):
+        from . import step_tuning
+        from ..core.fields import _inductor_compiles_for
+        best = step_tuning.choose(self.net, (self.batch_size, nchan, *tyx), self.autocast, self.device, steps,
+                                  channels_last=channels_last, compile=compile,
+                                  can_compile=_inductor_compiles_for(self.device), measure=_ddp is None)
+        if best is not None:
+            compile, channels_last = best
+    # before the optimizer exists, so its state (momentum buffers) takes the same order
+    self.channels_last = _use_channels_last(self, channels_last)
+    if self.channels_last:
+        self.net.to(memory_format=_channels_last_format(self.dim))
+        models_logger.info('>>>> channels-last training (NHWC / NDHWC activations and filters)')
+    self._set_optimizer(self.learning_rate[0], momentum, weight_decay, SGD)
+    self._set_criterion()
 
+    compile = _use_compile(self, compile, steps)
+    if compile:
         models_logger.info(
             '>>>> Compiling model with torch.compile. '
             'The first run with these settings takes up to a minute to start; the result is kept in %s. '
-            'compile=False (--no-compile) switches it off.', _cache_dir
+            'compile=False (--no-compile) switches it off.', cache_dir
         )
         # one fixed input size: a second size would make PyTorch rebuild the network for variable sizes, which runs slower
         self.net = torch.compile(self.net, dynamic=False)
