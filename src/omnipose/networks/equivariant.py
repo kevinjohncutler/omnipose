@@ -115,28 +115,28 @@ def transform_regular(x, M_index, mats, mult, axis=1):
 
 
 # ----------------------------------------------------------------------------------------------------------------
-# backend: PyTorch's 2D/3D ops, or torchnd's N-dimensional ones (1 to 4 spatial dims, measured kernel plans)
+# backend: PyTorch's 2D/3D ops, or ndtorch's N-dimensional ones (1 to 4 spatial dims, measured kernel plans)
 # ----------------------------------------------------------------------------------------------------------------
 
-BACKENDS = ('auto', 'torch', 'torchnd')
+BACKENDS = ('auto', 'torch', 'ndtorch')
 
 
 def _resolve_backend(backend, dim):
     if backend not in BACKENDS:
         raise ValueError(f'backend must be one of {BACKENDS}')
     if backend == 'auto':
-        # torchnd when installed: under CUDA graphs it was faster in every case measured (RTX 4090: 2D AMP 1.45x,
+        # ndtorch when installed: under CUDA graphs it was faster in every case measured (RTX 4090: 2D AMP 1.45x,
         # 2D fp32 1.14x, 3D AMP 1.38x, 3D fp32 1.67x), keeps channels-last through reflect padding, and has an
         # atomic-free padding backward (bit-reproducible training). PyTorch's ops only up to 3D otherwise.
         try:
-            import torchnd  # noqa: F401
-            backend = 'torchnd'
+            import ndtorch  # noqa: F401
+            backend = 'ndtorch'
         except ImportError:
             backend = 'torch'
     if backend == 'torch' and dim > 3:
-        raise ValueError("PyTorch's convolutions stop at 3D; use backend='torchnd' for more dims")
-    if backend == 'torchnd':
-        import torchnd  # noqa: F401  (fail early with a clear ImportError)
+        raise ValueError("PyTorch's convolutions stop at 3D; use backend='ndtorch' for more dims")
+    if backend == 'ndtorch':
+        import ndtorch  # noqa: F401  (fail early with a clear ImportError)
     return backend
 
 
@@ -184,7 +184,7 @@ def _weight_dtype(t):
 
 def _finish_filter(w, rows, cols, ks, channels_last):
     """w: (rows, cols-major..., ks...) gathered values laid out as (rows, *ks, cols) when channels_last, else
-    (rows, cols, *ks), contiguous: one copy, already in the order the convolution runs (torchnd and cuDNN run a
+    (rows, cols, *ks), contiguous: one copy, already in the order the convolution runs (ndtorch and cuDNN run a
     convolution in its filter's order, so a channels-first filter made every layer transpose its activations)."""
     if channels_last:
         # Copy into a fresh (rows, *ks, cols) buffer, then view it channels-last: explicit strides even with one input
@@ -196,23 +196,23 @@ def _finish_filter(w, rows, cols, ks, channels_last):
 
 
 def _conv(x, w, b, dilation, backend, channels_last=False):
-    if backend == 'torchnd':
-        import torchnd
-        return torchnd.conv_nd(x, w, b, dilation=dilation)
+    if backend == 'ndtorch':
+        import ndtorch
+        return ndtorch.conv_nd(x, w, b, dilation=dilation)
     return (F.conv2d if x.ndim == 4 else F.conv3d)(x, w, b, dilation=dilation)
 
 
 def _pad_reflect(x, pad, dim, backend):
-    if backend == 'torchnd':
-        import torchnd
-        return torchnd.pad_nd(x, pad, mode='reflect')
+    if backend == 'ndtorch':
+        import ndtorch
+        return ndtorch.pad_nd(x, pad, mode='reflect')
     return F.pad(x, (pad,) * (2 * dim), mode='reflect')
 
 
 def _max_pool(x, k, backend):
-    if backend == 'torchnd':
-        import torchnd
-        return torchnd.max_pool_nd(x, k)
+    if backend == 'ndtorch':
+        import ndtorch
+        return ndtorch.max_pool_nd(x, k)
     return (F.max_pool2d if x.ndim == 4 else F.max_pool3d)(x, k, k)
 
 
@@ -221,9 +221,9 @@ def _upsample(x, f, backend):
     # residual add and batch norm after it ran in fp32 too (then the next convolution cast back). Nearest upsampling
     # only copies values, so it is exact in the input's dtype: run it with autocast off.
     with torch.autocast(x.device.type, enabled=False):
-        if backend == 'torchnd':
-            import torchnd
-            return torchnd.upsample_nearest_nd(x, f)
+        if backend == 'ndtorch':
+            import ndtorch
+            return ndtorch.upsample_nearest_nd(x, f)
         return F.interpolate(x, scale_factor=f, mode='nearest')
 
 

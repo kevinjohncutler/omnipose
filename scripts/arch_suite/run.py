@@ -409,8 +409,8 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--amp", action="store_true")
     ap.add_argument("--cuda_graph", action="store_true", help="training step as a CUDA graph (NVIDIA)")
-    ap.add_argument("--eq_backend", default=None, choices=["auto", "torch", "torchnd"],
-                    help="equivariant presets: PyTorch's 2D/3D ops or torchnd's N-D ops (default auto)")
+    ap.add_argument("--eq_backend", default=None, choices=["auto", "torch", "ndtorch"],
+                    help="equivariant presets: PyTorch's 2D/3D ops or ndtorch's N-D ops (default auto)")
     ap.add_argument("--gpus", default=None,
                     help="multi-GPU training (DistributedDataParallel): a count (2) or device ids (0,1); "
                          "--batch_size is per GPU")

@@ -66,7 +66,7 @@ class OmniModel:
         'd4' and 'd4z2' already act only on the trailing two or three axes.
 
     eq_backend: str (optional, default 'auto')
-        eq-unet convolution backend: 'torch' (PyTorch's 2D/3D ops), 'torchnd' (torchnd's N-dimensional ops,
+        eq-unet convolution backend: 'torch' (PyTorch's 2D/3D ops), 'ndtorch' (ndtorch's N-dimensional ops,
         1 to 4 spatial dims), or 'auto'.
 
     eq_width: str or float (optional, default 'same-channels')

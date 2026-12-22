@@ -76,14 +76,14 @@ def test_graphed_training_matches_eager(deterministic, amp, fused):
     assert torch.equal(w_graph, w_eager)
 
 
-def channels_last_model(amp, fused, torchnd_layers):
+def channels_last_model(amp, fused, ndtorch_layers):
     """make_model switched to channels-last the way _train_net does it (network first, then the optimizer)."""
     torch.manual_seed(0)
     model = OmniModel(gpu=True, pretrained_model=False, model_type=None, net_avg=False, use_torch=True,
                       dim=2, nchan=1, nclasses=4, omni=True, logits=True)
-    if torchnd_layers:
-        import torchnd
-        torchnd.convert(model.net)
+    if ndtorch_layers:
+        import ndtorch
+        ndtorch.convert(model.net)
     model.autocast = amp
     if amp:
         model.scaler = torch.amp.GradScaler("cuda")
@@ -94,28 +94,28 @@ def channels_last_model(amp, fused, torchnd_layers):
     return model
 
 
-@pytest.mark.parametrize("torchnd_layers", [False, True])
+@pytest.mark.parametrize("ndtorch_layers", [False, True])
 @pytest.mark.parametrize("amp", [False, True])
-def test_channels_last_graphed_matches_eager_and_channels_first(deterministic, amp, torchnd_layers):
+def test_channels_last_graphed_matches_eager_and_channels_first(deterministic, amp, ndtorch_layers):
     """Channels-last training (train(channels_last=True)): the graphed step is bit-identical to the eager one,
     the network stays channels-last, and the result is close to channels-first training (other kernels)."""
-    pytest.importorskip("torchnd") if torchnd_layers else None
+    pytest.importorskip("ndtorch") if ndtorch_layers else None
     shapes = [batch()]
-    l_eager, w_eager = train(channels_last_model(amp, True, torchnd_layers), 6, shapes, graphed=False)
-    model = channels_last_model(amp, True, torchnd_layers)
+    l_eager, w_eager = train(channels_last_model(amp, True, ndtorch_layers), 6, shapes, graphed=False)
+    model = channels_last_model(amp, True, ndtorch_layers)
     l_graph, w_graph = train(model, 6, shapes, graphed=True)
     assert l_graph == l_eager
     assert torch.equal(w_graph, w_eager)
     conv = next(p for p in model.net.parameters() if p.dim() == 4 and p.shape[1] > 1)
     assert conv.is_contiguous(memory_format=torch.channels_last) and not conv.is_contiguous()
     ref = make_model(amp, True)
-    if torchnd_layers:
-        import torchnd
-        torchnd.convert(ref.net)
+    if ndtorch_layers:
+        import ndtorch
+        ndtorch.convert(ref.net)
     l_ref, _ = train(ref, 6, shapes, graphed=False)
     assert l_eager[0] == pytest.approx(l_ref[0], rel=1e-3 if amp else 1e-5)
     # later steps: other kernels (and, here, no-gradient symmetry passes through PyTorch's convolution), so the
-    # trajectories drift apart; at batch 2 under fp16 the sixth loss differed by 4% (1.651 vs 1.582) with torchnd
+    # trajectories drift apart; at batch 2 under fp16 the sixth loss differed by 4% (1.651 vs 1.582) with ndtorch
     assert l_eager[-1] == pytest.approx(l_ref[-1], rel=1e-1 if amp else 2e-2)
 
 

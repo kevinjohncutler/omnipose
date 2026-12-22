@@ -16,7 +16,7 @@ def exact_fp32():
     torch.backends.cudnn.allow_tf32, torch.backends.cuda.matmul.allow_tf32 = saved
 
 
-needs_torchnd = pytest.mark.skipif(importlib.util.find_spec('torchnd') is None, reason='needs torchnd')
+needs_ndtorch = pytest.mark.skipif(importlib.util.find_spec('ndtorch') is None, reason='needs ndtorch')
 
 
 DEVICES = ['cpu'] + (['cuda'] if torch.cuda.is_available() else []) + \
@@ -189,7 +189,7 @@ def test_tied_batchnorm_cuda_matches_reference(ndim):
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# N-dimensional generalization: same groups as before in 2D/3D, torch and torchnd backends equivalent, 4D exact
+# N-dimensional generalization: same groups as before in 2D/3D, torch and ndtorch backends equivalent, 4D exact
 # ---------------------------------------------------------------------------------------------------------------
 
 def _old_group_matrices(name, dim):
@@ -225,14 +225,14 @@ def test_4d_groups(name, fixed, size):
 
 
 
-@needs_torchnd
+@needs_ndtorch
 @pytest.mark.parametrize('device', DEVICES)
 @pytest.mark.parametrize('dim,group', [(2, 'd4'), (3, 'd4z2')])
-def test_torch_and_torchnd_backends_match(device, dim, group):
+def test_torch_and_ndtorch_backends_match(device, dim, group):
     torch.manual_seed(0)
     nb = [1, 16, 32] if dim == 2 else [1, 32, 32]
     a = EquivariantUnetND(nb, dim + 2, 3, dim=dim, group=group, backend='torch').to(device).train()
-    b = EquivariantUnetND(nb, dim + 2, 3, dim=dim, group=group, backend='torchnd').to(device).train()
+    b = EquivariantUnetND(nb, dim + 2, 3, dim=dim, group=group, backend='ndtorch').to(device).train()
     b.load_state_dict(a.state_dict())
     x = torch.randn((2, 1) + ((32, 32) if dim == 2 else (8, 16, 16)), device=device)
     ya, yb = a(x)[0], b(x)[0]
@@ -243,18 +243,18 @@ def test_torch_and_torchnd_backends_match(device, dim, group):
         assert torch.allclose(pa.grad, pb.grad, atol=1e-5, rtol=1e-4), n
 
 
-@needs_torchnd
+@needs_ndtorch
 @pytest.mark.parametrize('device', DEVICES)
 @pytest.mark.parametrize('group,fixed', [('d4z2', ()), ('flips', (0,))])
 def test_unet_4d_equivariant(device, group, fixed):
     torch.manual_seed(0)
     net = EquivariantUnetND([1, 32, 32], 6, 3, dim=4, group=group, fixed_axes=fixed).to(device).eval()
-    assert net.backend == 'torchnd'
+    assert net.backend == 'ndtorch'
     x = torch.randn(1, 1, 4, 8, 8, 8, device=device)
     _check_net(net, x, group_matrices(group, 4, fixed), 1e-4)
 
 
-@needs_torchnd
+@needs_ndtorch
 @pytest.mark.parametrize('device', DEVICES)
 def test_unet_4d_trains(device):
     torch.manual_seed(0)
@@ -272,10 +272,10 @@ def test_unet_4d_trains(device):
     assert all(np.isfinite(losses)) and losses[-1] < losses[0]
 
 
-@needs_torchnd
+@needs_ndtorch
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='layout and autocast path')
 @pytest.mark.parametrize('dim', [2, 3])
-@pytest.mark.parametrize('backend', ['torch', 'torchnd'])
+@pytest.mark.parametrize('backend', ['torch', 'ndtorch'])
 def test_channels_last_and_autocast_match_reference(dim, backend):
     """Filters built directly in fp16 channels-last order give the same result as the plain fp32 channels-first path,
     and a channels-last network really runs channels-last (its activations keep the order)."""
@@ -303,17 +303,17 @@ def test_channels_last_and_autocast_match_reference(dim, backend):
     assert net.to(memory_format=torch.contiguous_format).gb.channels_last is False
 
 
-@needs_torchnd
+@needs_ndtorch
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='atomics are a CUDA concern')
 @pytest.mark.parametrize('dim', [2, 3])
 def test_gradients_bit_identical_across_runs(dim):
     """Filter assembly and repeats back-propagate without atomics, so identical steps give identical bits (with
-    cuDNN in deterministic mode, as Omnipose training sets it; torchnd's padding backward is atomic-free too)."""
+    cuDNN in deterministic mode, as Omnipose training sets it; ndtorch's padding backward is atomic-free too)."""
     saved = torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark
     torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = True, False
     torch.manual_seed(0)
     nb = [1, 32, 64] if dim == 2 else [1, 32, 32]
-    net = EquivariantUnetND(nb, dim + 2, 3, dim=dim, group='d4' if dim == 2 else 'd4z2', backend='torchnd').cuda()
+    net = EquivariantUnetND(nb, dim + 2, 3, dim=dim, group='d4' if dim == 2 else 'd4z2', backend='ndtorch').cuda()
     x = torch.randn((4, 1) + ((64, 64) if dim == 2 else (8, 32, 32)), device='cuda')
     grads = []
     for _ in range(3):
@@ -345,10 +345,10 @@ def test_inference_cache_follows_parameter_updates():
         assert torch.allclose(y1, fresh(x)[0], atol=1e-6)    # the cache was rebuilt after the step
 
 
-@needs_torchnd
+@needs_ndtorch
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='layout path')
 def test_lifting_layer_runs_channels_last():
-    net = EquivariantUnetND([1, 16, 32], 4, 3, dim=2, group='d4', backend='torchnd').cuda().train()
+    net = EquivariantUnetND([1, 16, 32], 4, 3, dim=2, group='d4', backend='ndtorch').cuda().train()
     net = net.to(memory_format=torch.channels_last)
     out = []
     net.down[0].conv[0].conv.register_forward_hook(lambda m, i, o: out.append(o))
