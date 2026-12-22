@@ -504,7 +504,7 @@ def test_both_augmentation_paths_hand_over_sampling_points():
 @pytest.mark.parametrize("coords", [True, False])
 def test_dense_cleanup_equals_the_listed_one(coords):
     """complete_rule_dense (fixed shapes, what NVIDIA GPUs run and CUDA graphs capture) == complete_rule, bit for bit."""
-    devs = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+    devs = ["cpu"] + (["cuda"] if torch.cuda.is_available() else []) + (["mps"] if torch.backends.mps.is_available() else [])
     for K, seed in ((4, 0), (4, 3), (3, 5), (5, 7)):
         _, _, S = _complete_batch(seed=seed, n=16, K=K); rng = np.random.default_rng(seed)
         noise = torch.from_numpy(rng.random(S[1].shape) < 0.04); S[0] = S[0] * ~noise.unsqueeze(1)     # holes, so that every stage is busy
@@ -516,3 +516,22 @@ def test_dense_cleanup_equals_the_listed_one(coords):
             ad, fd = aw.complete_rule_dense(*got[:3], K, *c, size=S[1].numel())
             assert torch.equal(fd.cpu(), f) and torch.equal(ad.cpu(), a)
             assert all(torch.equal(u.cpu(), v) for u, v in zip(got[:3], ref[:3]))
+
+
+def test_pixels_competing_for_one_neighbor():
+    """_copy_listed: when several selected pixels choose the same pixel, the last one in reading order wins, on every device; an entry
+    that is not selected changes nothing, even if it lists a contested pixel. (M1 GPUs have no 64-bit atomics.)"""
+    H, W = 5, 6
+    base = torch.arange(2 * H * W).view(2, H, W)
+    #  four pixels around (2, 2) of crop 1 want it; (3, 3) wants it too but is not selected; crop 0 has one uncontested copy
+    b, y, x = torch.tensor([1, 1, 1, 1, 1, 0]), torch.tensor([2, 1, 3, 2, 3, 0]), torch.tensor([3, 2, 2, 1, 3, 0])
+    my, mx = torch.tensor([2, 2, 2, 2, 2, 0]), torch.tensor([2, 2, 2, 2, 2, 1])
+    sel = torch.tensor([True, True, True, True, False, True])
+    for dev in ["cpu"] + (["cuda"] if torch.cuda.is_available() else []) + (["mps"] if torch.backends.mps.is_available() else []):
+        Rp = torch.stack([base * 2 ** 40, base + 7], 1).to(dev)
+        yp, xp = base.int().to(dev), (base + 1000).int().to(dev)
+        want = Rp.clone(), yp.clone(), xp.clone()
+        for t in want:
+            t[1, ..., 2, 2], t[0, ..., 0, 1] = t[1, ..., 3, 2].clone(), t[0, ..., 0, 0].clone()
+        aw._copy_listed(Rp, yp, xp, *(t.to(dev) for t in (b, y, x, my, mx, sel)))
+        assert all(torch.equal(u, v) for u, v in zip((Rp, yp, xp), want)), dev
