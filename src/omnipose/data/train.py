@@ -42,7 +42,7 @@ class train_set(torch.utils.data.Dataset):
         (2D; see ``core/affinity_warp.py``). The label route is used when it is off.
         ``graph_interp`` ("vote" default | "nearest"): how the graph is resampled
         (``affinity_warp.vote_sources``).
-        ``graph_clean`` ("blocks" default | "support" | "none" | "redecide" | "fg" | "graph"): what happens to the spurs
+        ``graph_clean`` ("complete" default | "blocks" | "support" | "none" | "redecide" | "fg" | "graph"): what happens to the spurs
         that are left (``affinity_warp.graph_to_flows_batch``).
     """
 
@@ -312,7 +312,7 @@ class train_set(torch.utils.data.Dataset):
         with torch.no_grad():
             if getattr(self, 'graph_aug', False):
                 from ..core.affinity_warp import graph_to_flows_batch
-                out = graph_to_flows_batch(masks_np, device, clean=getattr(self, 'graph_clean', 'blocks'))
+                out = graph_to_flows_batch(masks_np, device, clean=getattr(self, 'graph_clean', 'complete'))
             else:      # LABEL-ROUTE
                 out = masks_to_flows_batch(
                     masks_np, links,

@@ -298,6 +298,7 @@ def test_train_net_manual_batching(monkeypatch, tmp_path):
 
     out = train_mod._train_net(
         model,
+        graph_aug=False,  # these stand-ins replace the label route's augmentation and flows
         train_data=train_data,
         train_labels=train_labels,
         train_links=train_links,
@@ -415,6 +416,7 @@ def test_train_net_lr_schedule_large_epochs(monkeypatch):
     with pytest.raises(RuntimeError, match="stop"):
         train_mod._train_net(
             model,
+            graph_aug=False,  # these stand-ins replace the label route's augmentation and flows
             train_data=[np.zeros((1, 8, 8), np.float32)],
             train_labels=[np.zeros((8, 8), np.int32)],
             train_links=[None],
@@ -445,6 +447,7 @@ def test_train_net_lr_list(monkeypatch):
     model._train_step = lambda *_args, **_kwargs: torch.tensor(1.0)
     train_mod._train_net(
         model,
+        graph_aug=False,  # these stand-ins replace the label route's augmentation and flows
         train_data=[np.zeros((1, 8, 8), np.float32)],
         train_labels=[np.zeros((8, 8), np.int32)],
         train_links=[None],
@@ -476,6 +479,7 @@ def test_train_net_lr_scalar_non_sgd(monkeypatch):
     model._train_step = lambda *_args, **_kwargs: torch.tensor(1.0)
     train_mod._train_net(
         model,
+        graph_aug=False,  # these stand-ins replace the label route's augmentation and flows
         train_data=[np.zeros((1, 8, 8), np.float32)],
         train_labels=[np.zeros((8, 8), np.int32)],
         train_links=[None],
@@ -507,6 +511,7 @@ def test_train_net_tyx_default_3d(monkeypatch):
     model._train_step = lambda *_args, **_kwargs: torch.tensor(1.0)
     train_mod._train_net(
         model,
+        graph_aug=False,  # these stand-ins replace the label route's augmentation and flows
         train_data=[np.zeros((1, 8, 8, 8), np.float32)],
         train_labels=[np.zeros((8, 8, 8), np.int32)],
         train_links=[None],
