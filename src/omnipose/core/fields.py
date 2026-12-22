@@ -569,10 +569,13 @@ def eikonal_update_torch(Tneigh: torch.Tensor,
 def step_factor(t, dim=2):
     """Euler integration suppression factor: step t is divided by (1 + t) ** (1 / (dim - 1)).
 
-    Pixels converge on a skeleton or a point from up to dim - 1 directions across the flow, and the damping is
-    shared among them, so that together they are damped by 1 / t in every dimension: 1 / t in 2D and 1 / sqrt(t)
-    in 3D. With 1 / t in 3D, cells with curved walls stop too close to their neighbors and merge; with much
-    weaker damping, constricted cells split in both 2D and 3D."""
+    Where a pixel ends up depends only on its total travel S, the sum of these factors over the iterations. To keep
+    two touching cells apart, every pixel must leave the boundary layer of its cell (its 3 ** dim neighborhood must
+    end up inside the cell). That takes a depth of at most 1.5 * sqrt(dim), and depth grows at 1 / dim per unit of
+    travel in a right-angled corner, where dim faces meet, so S = 1.5 * dim ** 1.5 is always enough there, whatever
+    the cell size. 1 / t adds up to only log(niter): enough in 2D, not above. The exponent 1 / (dim - 1) is 1 / t in
+    2D and reaches that S within about 20 to 40 iterations in 2 to 5 dimensions. It is a choice that meets the
+    requirement, not a derived law. Much more travel splits constricted cells."""
     return (1 + t) ** (1 / max(dim - 1, 1))
 
 

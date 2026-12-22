@@ -16,6 +16,16 @@ def _resolve_grid_mode(want_mode: str, device, dim: int) -> str:
     return want_mode
 
 
+def _edge_speed(v, depth, min_depth):
+    """Factor that raises speeds below 1 to 1 (pixel per step) where ``depth`` is under ``min_depth``.
+
+    Pixels at the edge of a cell, where a network's flow is weak and noisy, would otherwise stay there and join
+    neighboring cells. Only their direction is used until they are deep enough. v: (B, D, ...) in pixels per step;
+    depth: (B, 1, ...), the predicted distance to the edge at the current positions."""
+    boost = (v * v).sum(dim=1, keepdim=True).clamp_(min=1e-12).rsqrt_().clamp_(min=1)
+    return torch.where(depth < min_depth, boost, torch.ones_like(boost))
+
+
 def _sample_flow_grid(dP_t, positions, sizes, dim):
     """Sample flow at scattered positions using grid_sample (bilinear).
 
@@ -40,7 +50,7 @@ def _sample_flow_grid(dP_t, positions, sizes, dim):
         raise ValueError(f"Unsupported dim={dim}")
 
 
-def _follow_flows_sparse(flow, mask, niter, device, suppress=False, interp=True):
+def _follow_flows_sparse(flow, mask, niter, device, suppress=False, interp=True, dist=None, min_depth=0):
     """Foreground-only Euler integration. Torch in, torch out.
 
     Pre-normalizes the flow field to normalized-coordinate units once before the
@@ -55,6 +65,8 @@ def _follow_flows_sparse(flow, mask, niter, device, suppress=False, interp=True)
     device: torch device
     suppress: bool, if True use damped momentum integration matching steps_batch
     interp: bool, if True prefer bilinear; suppress=True forces nearest to match steps_batch
+    dist: (*spatial) torch tensor, predicted distance to the cell edge (needed for min_depth)
+    min_depth: float, with suppress, pixels move at least one pixel per (undamped) step until dist reaches it
 
     Returns
     -------
@@ -93,18 +105,28 @@ def _follow_flows_sparse(flow, mask, niter, device, suppress=False, interp=True)
 
     F_gs = torch.nn.functional.grid_sample
 
+    deepen = suppress and dist is not None and min_depth > 0
+    if deepen:
+        # sample the distance together with the flow
+        flow_norm = torch.cat((flow_norm, dist.to(flow_norm)[None, None]), dim=1)
+        half = torch.tensor(shape, dtype=torch.float32, device=device).view(dim, 1) / 2     # normalized -> pixels
+    nchan = flow_norm.shape[1]
+
     if suppress:
         # Pre-sample at starting position (matches steps_batch's dPt0 initialization)
         dPt0 = F_gs(flow_norm, _grid(pt), mode=mode, align_corners=True,
-                    padding_mode='zeros').view(dim, -1)
+                    padding_mode='zeros').view(nchan, -1)[:dim].clone()
 
     for t in range(niter):
         dPt = F_gs(flow_norm, _grid(pt), mode=mode, align_corners=True,
-                   padding_mode='zeros').view(dim, -1)
+                   padding_mode='zeros').view(nchan, -1)
 
         if suppress:
-            dPt = (dPt + dPt0) / 2.0
+            depth = dPt[dim:]
+            dPt = (dPt[:dim] + dPt0) / 2.0
             dPt0.copy_(dPt)
+            if deepen:
+                dPt = dPt * _edge_speed((dPt * half)[None], depth[None], min_depth)[0]
             dPt = dPt / step_factor(t, dim)
 
         pt = torch.clamp(pt + dPt, -1.0, 1.0)
@@ -122,7 +144,7 @@ def _follow_flows_sparse(flow, mask, niter, device, suppress=False, interp=True)
     return p, inds
 
 
-def follow_flows_batch(dP, niter, omni=True, suppress=False, interp=True):
+def follow_flows_batch(dP, niter, omni=True, suppress=False, interp=True, dist=None, min_depth=0):
     """Batched dense Euler integration. GPU in, GPU out.
 
     Tracks every pixel in the image simultaneously across the batch.
@@ -131,6 +153,8 @@ def follow_flows_batch(dP, niter, omni=True, suppress=False, interp=True):
     Args:
         dP:    ``(B, D, *spatial)`` float tensor on device.
         niter: int, integration steps.
+        dist:  ``(B, *spatial)`` predicted distance to the cell edge (needed for min_depth).
+        min_depth: float, see steps_batch.
 
     Returns:
         p: ``(B, D, *spatial)`` float tensor on device, final pixel positions.
@@ -147,13 +171,16 @@ def follow_flows_batch(dP, niter, omni=True, suppress=False, interp=True):
 
     final_p, _ = steps_batch(p_flat, dP, niter,
                               omni=omni, suppress=suppress, interp=interp,
-                              calc_trace=False)  # (B, D, N)
+                              calc_trace=False, dist=dist, min_depth=min_depth)  # (B, D, N)
     return final_p.reshape(B, D, *spatial)
 
 
 def steps_batch(p, dP, niter, omni=True, suppress=True, interp=True,
-                calc_trace=False, calc_bd=False, verbose=False):
-    """Euler integration of pixel locations p subject to flow dP for niter steps in N dimensions."""
+                calc_trace=False, calc_bd=False, verbose=False, dist=None, min_depth=0):
+    """Euler integration of pixel locations p subject to flow dP for niter steps in N dimensions.
+
+    With suppress, dist (B, *spatial), and min_depth > 0, pixels move at least one pixel per (undamped) step until
+    the predicted distance to the cell edge at their position reaches min_depth."""
     align_corners = True
 
     interp = interp and not suppress
@@ -183,8 +210,14 @@ def steps_batch(p, dP, niter, omni=True, suppress=True, interp=True,
         dims = [-1, niter] + [-1] * (pt.ndim - 1)
         trace = torch.clone(pt).detach().unsqueeze(1).expand(*dims)
 
+    deepen = omni and suppress and dist is not None and min_depth > 0
+    if deepen:
+        # sample the distance together with the flow
+        flow = torch.cat((flow, dist.to(flow)[:, None]), dim=1)
+        half = torch.tensor(list(shape), dtype=flow.dtype, device=flow.device).view([1, d] + [1] * d) / 2
+
     if omni and suppress:
-        dPt0 = torch.nn.functional.grid_sample(flow, pt, mode=mode, align_corners=align_corners)
+        dPt0 = torch.nn.functional.grid_sample(flow, pt, mode=mode, align_corners=align_corners)[:, :d].clone()
 
     for t in range(niter):
         if calc_trace and t > 0:
@@ -194,8 +227,11 @@ def steps_batch(p, dP, niter, omni=True, suppress=True, interp=True,
                                               align_corners=align_corners)
 
         if omni and suppress:
-            dPt = (dPt + dPt0) / 2.
+            depth = dPt[:, d:]
+            dPt = (dPt[:, :d] + dPt0) / 2.
             dPt0.copy_(dPt)
+            if deepen:
+                dPt *= _edge_speed(dPt * half, depth, min_depth)
             dPt /= step_factor(t, d)
 
         for k in range(d):

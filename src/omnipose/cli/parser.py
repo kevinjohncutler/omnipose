@@ -88,6 +88,10 @@ def get_arg_parser():
                                 help="mask threshold, default is 0, decrease to find more and larger masks")
     algorithm_args.add_argument("--niter", default=None, type=float,
                                 help="Number of Euler iterations, enter value to override Omnipose diameter estimation (under/over-segment)")
+    algorithm_args.add_argument("--min_depth", default=1.25, type=float,
+                                help="pixels move at full speed until they are this deep in their cell (predicted distance, in pixels), "
+                                     "so that weak flow at cell edges does not merge cells. 0 turns this off. "
+                                     "Not used with --affinity_seg. Default: %(default)s")
     algorithm_args.add_argument("--connectivity", default=None, type=int,
                                 help="which converged pixels join into one mask: 1 = edge (2D) or face (3D) neighbors only, "
                                      "the number of dimensions = diagonal neighbors too (default)")

@@ -90,7 +90,9 @@ you will need to format those parameters according to these examples).
 
 Other evaluation flags worth knowing: ``--affinity_seg`` (affinity segmentation),
 ``--cluster`` (DBSCAN clustering, reduces oversegmentation of thin features),
-``--no_suppress`` (turns off the Euler integration suppression), ``--min_size`` and
+``--no_suppress`` (turns off the Euler integration suppression), ``--min_depth`` (how deep
+into a cell pixels are pushed before they follow the speed of the flow; raise it if cells
+merge, lower it if thin cells split), ``--min_size`` and
 ``--max_size`` (mask size limits), ``--exclude_on_edges`` (drops masks that touch the
 image edges), ``--savedir`` (output folder), ``--transparency`` (flows with a
 transparent background), ``--seed`` (random seed), ``--z_axis`` (Z axis of the image),

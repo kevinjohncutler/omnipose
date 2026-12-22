@@ -71,6 +71,15 @@ WIDGETS: list[WidgetSpec] = [
         group="Parameters",
     ),
     WidgetSpec(
+        name="min_depth",
+        label="depth",
+        kind="slider",
+        default=1.25, min=0.0, max=3.0, step=0.05,
+        help="Pixels move at full speed until this deep in their cell. Higher → fewer merged cells. "
+             "0 = off. Not used in affinity mode.",
+        group="Parameters",
+    ),
+    WidgetSpec(
         name="mask_threshold",
         label="mask",
         kind="slider",
