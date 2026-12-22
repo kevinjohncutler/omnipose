@@ -132,7 +132,8 @@ def test_step_factor_scales_with_dimension():
 def test_3d_defaults_do_not_merge_interlocking_cells(interlocking, use_gpu, monkeypatch):
     """Library defaults: large cells with curved walls merged into one mask when 3D used the 2D damping, 1 / t."""
     lab, flows, dist = interlocking
-    kw = dict(dim=3, nclasses=2, omni=True, use_gpu=use_gpu, device=torch.device("cpu"))
+    # min_depth would hide most of the merging, so this looks at the damping alone
+    kw = dict(dim=3, nclasses=2, omni=True, use_gpu=use_gpu, device=torch.device("cpu"), min_depth=0)
     ious, _ = _match(lab, np.asarray(core.compute_masks(flows, dist, **kw)[0]).astype(np.int32))
     _damp_as(monkeypatch, 1)
     old, _ = _match(lab, np.asarray(core.compute_masks(flows, dist, **kw)[0]).astype(np.int32))

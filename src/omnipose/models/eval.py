@@ -234,6 +234,7 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
     if _mask_kw.get("rescale_factor") is None: _mask_kw["rescale_factor"] = 1.0
     if _mask_kw.get("min_size")       is None: _mask_kw["min_size"]       = 15
     if _mask_kw.get("flow_factor")    is None: _mask_kw["flow_factor"]    = 1.0   # >1 amplifies 3D flows; see core.compute_masks
+    if _mask_kw.get("min_depth")      is None: _mask_kw["min_depth"]      = 1.25  # 0 = off; see core.compute_masks
     _mask_kw.setdefault("max_size", None)
     _mask_kw.setdefault("interp", True)
     _mask_kw.setdefault("cluster", False)
@@ -471,7 +472,8 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
 
                 # Dense batched Euler integration — GPU in, GPU out
                 _p_batch = follow_flows_batch(
-                    _dP / 5., _niter, omni=omni, suppress=_suppress
+                    _dP / 5., _niter, omni=omni, suppress=_suppress,
+                    dist=_dt, min_depth=_mask_kw["min_depth"]
                 )  # (B, D, *spatial)
 
                 # one download each for the whole batch, not two per image

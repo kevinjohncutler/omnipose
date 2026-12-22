@@ -197,6 +197,7 @@ class Segmenter:
                 verbose=parsed["verbose"],
                 tile=parsed["tile"],
                 niter=parsed["niter"],
+                min_depth=parsed["min_depth"],
                 augment=parsed["augment"],
                 affinity_seg=parsed["affinity_seg"],
                 **extra_eval_kw,
@@ -281,6 +282,7 @@ class Segmenter:
                 bd=bd,
                 p=p,
                 niter=parsed["niter"],
+                min_depth=parsed["min_depth"],
                 mask_threshold=parsed["mask_threshold"],
                 flow_threshold=parsed["flow_threshold"],
                 min_size=parsed["min_size"],
@@ -463,6 +465,7 @@ class Segmenter:
             "verbose": _get_bool("verbose", False),
             "tile": _get_bool("tile", False),
             "niter": _get_optional_int("niter"),
+            "min_depth": max(0.0, _get_float("min_depth", 1.25)),
             "augment": _get_bool("augment", False),
         }
         return parsed, merged

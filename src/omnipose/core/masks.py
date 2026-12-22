@@ -25,14 +25,23 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                   min_size=None, max_size=None, hole_size=None, omni=True,
                   calc_trace=False, verbose=False, use_gpu=False, device=None, nclasses=2,
                   dim=2, eps=None, flow_factor=1, debug=False, override=False, suppress=None, despur=False,
-                  connectivity=None):
+                  connectivity=None, min_depth=1.25):
     """Compute masks using dynamics from dP, dist, and boundary outputs.
 
     connectivity: int, 1 to dim (optional)
         which converged pixels count as touching when they are grouped into masks, as in
         skimage.measure.label: 1 joins only pixels that share an edge (2D) or a face (3D),
         dim (the default, None) also joins diagonal neighbors.
+
+    min_depth: float (optional)
+        how deep, in pixels of the predicted distance field, pixels must get into their cell before they move at
+        the speed of the predicted flow. Until then they move at full speed, using only the direction of the flow,
+        so that pixels at a cell edge, where the flow is weak and noisy, do not stay there and join neighboring
+        cells. 0 turns this off; values above about 1.5 can split thin cells. Used only with suppress
+        (the default) and not with affinity_seg, which compares displacements instead. None means the default.
     """
+    if min_depth is None:
+        min_depth = 1.25
 
     pad = 0
     if do_3D:
@@ -281,13 +290,14 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                     dP_t = torch.as_tensor(dP_pad, dtype=torch.float32).to(_device)
                     mask_t = torch.as_tensor(iscell_pad, dtype=torch.float32).to(_device)
                     p_torch, _ = _follow_flows_sparse(dP_t, mask_t, niter=niter, device=_device,
-                                                      suppress=True, interp=interp)
+                                                      suppress=True, interp=interp,
+                                                      dist=torch.as_tensor(dt_pad), min_depth=min_depth)
                     p = p_torch.cpu().numpy()
                     tr = []
                 else:
                     p, coords, tr = follow_flows(dP_pad, dt_pad, coords, niter=niter, interp=interp,
                                                  use_gpu=use_gpu, device=device, omni=omni,
-                                                 suppress=suppress,
+                                                 suppress=suppress, min_depth=min_depth,
                                                  calc_trace=calc_trace, verbose=verbose)
             else:
                 tr = []
@@ -557,7 +567,7 @@ def get_masks(p, bd, dist, mask, inds, nclasses=2, cluster=False,
 
 
 def follow_flows(dP, dist, inds, niter=None, interp=True, use_gpu=True,
-                 device=None, omni=True, suppress=False, calc_trace=False, verbose=False):
+                 device=None, omni=True, suppress=False, calc_trace=False, verbose=False, min_depth=0):
     """Define pixels and run dynamics to recover masks in 2D."""
     if verbose:
         omnipose_logger.info(f'niter: {niter}, interp: {interp}, suppress: {suppress}, calc_trace: {calc_trace}')
@@ -593,7 +603,9 @@ def follow_flows(dP, dist, inds, niter=None, interp=True, use_gpu=True,
                                   suppress=suppress,
                                   interp=interp,
                                   calc_trace=calc_trace,
-                                  verbose=verbose)
+                                  verbose=verbose,
+                                  dist=torch.as_tensor(dist, device=device)[None],
+                                  min_depth=min_depth)
 
         final_points[cell_px] = final_p.squeeze()
 
