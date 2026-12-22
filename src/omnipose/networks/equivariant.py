@@ -21,6 +21,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .network import fix_input_scale
+
 GROUPS = ('d4', 'd4z2', 'oh', 'flips', 'trivial')
 WIDTHS = {'same-channels': 1.0, 'between': 2.0}
 
@@ -468,6 +470,8 @@ class EqResDown(nn.Module):
         self.proj = EqBatchConv(gb, in_feat, out_feat, 1, dim, in_regular, 1, relu=False)
         self.conv = nn.ModuleList([EqBatchConv(gb, in_feat if t == 0 else out_feat, out_feat, k, dim,
                                                in_regular if t == 0 else True, dilation) for t in range(4)])
+        if not in_regular:
+            fix_input_scale(self.conv[0].norm, in_feat)
 
     def forward(self, x):
         x = self.proj(x) + self.conv[1](self.conv[0](x))

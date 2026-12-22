@@ -79,6 +79,14 @@ Its predictions rotate and flip exactly with the image. In 2D it has 0.78M param
   constants were only right in 2D. The old test compared the code with itself and passed. Models trained in 3D before that
   fix may need a different mask threshold.
 
+## Sudden loss jumps
+
+Rarely, the loss jumped to 5 to 20 times its level within one step and took about 80 steps to recover. The first batch norm of a
+one-channel network has a single scale, which multiplies the image contrast. The next batch norm cancels its size, so it drifted
+freely, and when it crossed zero the contrast inverted. On weights saved at a jump, the loss was 0.298 for every positive value
+tried and 5.25 for every negative one. Of 33 saved runs, the two that ended with a negative value were the two that had jumped.
+That scale is no longer trained (`fix_input_scale` in `networks/network.py`). Saved models are unaffected.
+
 ## Traps in comparing models
 
 1. **Test images that are also training images.** In one fluorescence split, 58 of 75 test images were byte-identical to training images.
