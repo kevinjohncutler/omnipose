@@ -21,7 +21,7 @@ Unless noted, 2D means phase-contrast bacteria (148 test images), and 3D means s
 ## Speed
 
 One full training step, against the same step with stock PyTorch layers in exact fp32. "Now" is AMP, channels-last, a CUDA
-graph, a fused optimizer, and torchnd's layers.
+graph, a fused optimizer, and ndtorch's layers.
 
 | GPU | 2D | 3D |
 |---|---|---|
