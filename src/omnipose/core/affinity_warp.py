@@ -169,12 +169,56 @@ def _reach_planes(G: np.ndarray, fg: np.ndarray, K: int) -> np.ndarray:
     return R.numpy()
 
 
-def build_reach(labels: np.ndarray, links=None, K: int = 3, G: np.ndarray | None = None) -> np.ndarray:
-    """Everything done once per training image: labels + links -> source graph -> reach words, int64 (nw, H, W)."""
+def _line_paths(oy: int, ox: int):
+    """The straight digital paths from (0, 0) to (oy, ox): the segment sampled once per step of the longer axis and rounded,
+    with both ways of rounding a half (one path when nothing rounds a half). Each step moves to one of the 8 neighbors, so
+    every path is a shortest path."""
+    n = max(abs(oy), abs(ox)); paths = set()
+    for up in (False, True):
+        pts = [(0, 0)]
+        for t in range(1, n):
+            fy, fx = oy * t / n, ox * t / n
+            r = (lambda v: int(np.ceil(v - 0.5))) if up else (lambda v: int(np.floor(v + 0.5)))
+            pts.append((r(fy), r(fx)))
+        pts.append((oy, ox)); paths.add(tuple(pts))
+    return list(paths)
+
+
+def _reach_straight(G: np.ndarray, fg: np.ndarray, K: int) -> np.ndarray:
+    """Reach words where an offset of 2 or more is reachable only ALONG THE STRAIGHT LINE: the source graph connects every
+    step of a straight digital path from the pixel to that offset (``_line_paths``). A path that bends around the closed end
+    of a slit, or around any other gap, does not count, so two new pixels that land on opposite sides of a thin gap are not
+    connected. Offsets 0 and 1 are as before (foreground; the source graph's own connections)."""
+    H, W = fg.shape; W2 = 2 * K + 1
+    Gp = np.zeros((9, H + 2 * K, W + 2 * K), bool); Gp[:, K:K + H, K:K + W] = G
+    at = lambda k, dy, dx: Gp[k, K + dy:K + dy + H, K + dx:K + dx + W]               # G[k] at (y + dy, x + dx)
+    nw = (W2 * W2 + BITS_PER_WORD - 1) // BITS_PER_WORD; R = np.zeros((nw, H, W), np.int64)
+    for oy in range(-K, K + 1):
+        for ox in range(-K, K + 1):
+            b = (oy + K) * W2 + (ox + K)
+            if (oy, ox) == (0, 0): ok = fg
+            elif max(abs(oy), abs(ox)) == 1: ok = G[STEPS.index((oy, ox))]
+            else:
+                ok = np.zeros((H, W), bool)
+                for path in _line_paths(oy, ox):
+                    m = np.ones((H, W), bool)
+                    for (ay, ax), (by, bx) in zip(path[:-1], path[1:]):
+                        m &= at(STEPS.index((by - ay, bx - ax)), ay, ax)
+                    ok |= m
+            R[b // BITS_PER_WORD] |= ok.astype(np.int64) << (b % BITS_PER_WORD)
+    return R
+
+
+def build_reach(labels: np.ndarray, links=None, K: int = 3, G: np.ndarray | None = None, paths: str = "straight") -> np.ndarray:
+    """Everything done once per training image: labels + links -> source graph -> reach words, int64 (nw, H, W).
+    ``paths``: "straight" (default): offsets of 2 or more count only along the straight line (``_reach_straight``), so no
+    connection can cross a gap; "shortest": any shortest path counts (``_reach_fast`` / ``_reach_rows``)."""
     if np.asarray(labels).ndim != 2:
         raise ValueError("the graph route is 2D only")
     G = source_graph(labels, links) if G is None else G
     fg = np.asarray(labels) > 0
+    if paths == "straight":
+        return _reach_straight(G, fg, K)
     return _reach_fast(G, fg, K) if (2 * K + 1) ** 2 <= BITS_PER_WORD else _reach_rows(G, fg, K)
 
 
@@ -244,10 +288,11 @@ def _local9(words: torch.Tensor, K: int) -> torch.Tensor:
     return out.to(torch.int32)
 
 
-def _vote(words, base, hh, ww, uy, ux, pads, K, thresh=None):
+def _vote(words, base, hh, ww, uy, ux, pads, K, thresh=None, coords=False):
     """The vote for a whole batch in one pass. words (nw, N): the reach words of every crop's source window, flattened and laid
     end to end; base, hh, ww (B, 1, 1) long: where each window starts and its shape; uy, ux (B, H, W) float: source coordinates
-    in window pixels; pads: one padding name per crop. Returns Rp (B, nw, H, W), yp, xp (B, H, W) int32."""
+    in window pixels; pads: one padding name per crop. Returns Rp (B, nw, H, W), yp, xp (B, H, W) int32, and with ``coords``
+    also uy, ux (B, H, W) float32: the sampling points in the same window coordinates as yp, xp (padding applied)."""
     dev = words.device; c = _const(dev); nw = words.shape[0]; B, H, W = uy.shape
     thresh = VOTE_THRESHOLD if thresh is None else thresh
     codes = [_PAD_CODE[p] for p in pads]
@@ -279,7 +324,8 @@ def _vote(words, base, hh, ww, uy, ux, pads, K, thresh=None):
     pick = lin.gather(0, j.unsqueeze(0))[0]
     Rp = words[:, pick.reshape(-1)].view(nw, B, H, W).permute(1, 0, 2, 3) * fg.unsqueeze(1)
     loc = pick - base; yp = loc // ww
-    return Rp, yp.to(torch.int32), (loc - yp * ww).to(torch.int32)
+    out = (Rp, yp.to(torch.int32), (loc - yp * ww).to(torch.int32))
+    return out + (uy.float(), ux.float()) if coords else out
 
 
 def vote_sources(reach_win: torch.Tensor, uy: torch.Tensor, ux: torch.Tensor, K: int, padding: str = "zeros", thresh: float | None = None):
@@ -337,7 +383,7 @@ def _vote_batch(crops, K):
     words = torch.cat([c.win.reshape(nw, -1) for c in crops], 1)
     g = torch.cat([c.grid for c in crops])                                                     # (B, H, W, 2), normalized (x, y)
     ux = (g[..., 0] + 1) * (0.5 * (ww - 1).clamp(min=1)); uy = (g[..., 1] + 1) * (0.5 * (hh - 1).clamp(min=1))
-    return _vote(words, base, hh, ww, uy, ux, [c.padding for c in crops], K)
+    return _vote(words, base, hh, ww, uy, ux, [c.padding for c in crops], K, coords=True)
 
 
 def crop_sources_torch(reach_win: torch.Tensor, grid: torch.Tensor, padding_mode: str, K: int = 3, interp: str = "vote"):
@@ -363,8 +409,10 @@ def crop_sources_numpy(reach: np.ndarray, M_inv, tyx, offset, mode: str, K: int 
         M = np.asarray(M_inv, np.float64); off = np.asarray(offset, np.float64)
         oy, ox = np.meshgrid(np.arange(tyx[0], dtype=np.float64), np.arange(tyx[1], dtype=np.float64), indexing="ij")
         uy = M[0, 0] * oy + M[0, 1] * ox + off[0]; ux = M[1, 0] * oy + M[1, 1] * ox + off[1]
-        out = vote_sources(torch.from_numpy(np.ascontiguousarray(reach)), torch.from_numpy(uy), torch.from_numpy(ux), K, _SCIPY_PAD[mode])
-        return tuple(t.numpy() for t in out)
+        t = lambda v: torch.tensor(v).view(1, 1, 1)
+        out = _vote(torch.from_numpy(np.ascontiguousarray(reach)).reshape(nw, -1), t(0), t(h), t(w), torch.from_numpy(uy)[None], torch.from_numpy(ux)[None],
+                    [_SCIPY_PAD[mode]], K, coords=True)
+        return tuple(v[0].numpy() for v in out)                                      # Rp, yp, xp, uy, ux (the sampling points go to the cleanup)
     from scipy.ndimage import affine_transform
     P = np.rint(affine_transform(_index_image(h, w), M_inv, offset=offset, output_shape=tuple(tyx), order=0, mode=mode, cval=0.0)).astype(np.int64)
     valid = P > 0; Pc = np.maximum(P - 1, 0)
@@ -380,21 +428,28 @@ def blank_proxy(src):
 
 class GraphSources:
     """A batch of crops in graph form: what the loader hands the train loop in place of warped labels.
-    Rp (B, nw, H, W) int64, yp, xp (B, H, W) int32, numpy (from workers) or torch (device path); K the reach window."""
+    Rp (B, nw, H, W) int64, yp, xp (B, H, W) int32, numpy (from workers) or torch (device path); K the reach window.
+    uy, ux (B, H, W) float32, optional: each output pixel's sampling point in the same source coordinates as yp, xp. With
+    them the cleanup (``complete_rule``) can ask how much of a new pixel the original object covers."""
 
-    def __init__(self, Rp, yp, xp, K):
-        self.Rp, self.yp, self.xp, self.K = Rp, yp, xp, int(K)
+    def __init__(self, Rp, yp, xp, K, uy=None, ux=None):
+        self.Rp, self.yp, self.xp, self.K, self.uy, self.ux = Rp, yp, xp, int(K), uy, ux
 
     @classmethod
     def stack(cls, crops, K):
         if isinstance(crops[0], LazyVote):
-            return cls(*_vote_batch(crops, K), K)
+            return cls._from_vote(_vote_batch(crops, K), K)
         st = torch.stack if isinstance(crops[0][0], torch.Tensor) else np.stack
-        return cls(st([c[0] for c in crops]), st([c[1] for c in crops]), st([c[2] for c in crops]), K)
+        co = (st([c[3] for c in crops]), st([c[4] for c in crops])) if len(crops[0]) == 5 else (None, None)
+        return cls(st([c[0] for c in crops]), st([c[1] for c in crops]), st([c[2] for c in crops]), K, *co)
+
+    @classmethod
+    def _from_vote(cls, out, K):
+        return cls(*out[:3], K, *(out[3:5] if len(out) == 5 else (None, None)))
 
     def to(self, device):
-        f = lambda a: a.to(device) if isinstance(a, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(a)).to(device)
-        return GraphSources(f(self.Rp), f(self.yp), f(self.xp), self.K)
+        f = lambda a: None if a is None else (a.to(device) if isinstance(a, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(a)).to(device))
+        return GraphSources(f(self.Rp), f(self.yp), f(self.xp), self.K, f(self.uy), f(self.ux))
 
     def __len__(self):
         return len(self.Rp)
@@ -752,15 +807,223 @@ def in_solid_block(aff: torch.Tensor, fg: torch.Tensor) -> torch.Tensor:
     return fg & _in_block(solid_blocks(aff))
 
 
+# ----------------------------------------------------------------------------- cleanup: complete before erasing
+_RING = [(-1, -1), (-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1)]       # around a pixel; odd positions are face neighbors
+_ADJ = {j: [(j - 1) % 8, (j + 1) % 8] + ([(j - 2) % 8, (j + 2) % 8] if j % 2 else []) for j in range(8)}
+_FACE = ((-1, 0), (0, -1), (0, 1), (1, 0))
+
+
+def _groups_around(aff, fg):
+    """For every pixel: the number of connected groups among the pixels it is connected to, counting only connections among
+    those neighbors themselves (an Euler count on the ring of 8). 1 means removing the pixel leaves its neighbors connected.
+    Returns (groups, connected-neighbor masks per ring position)."""
+    k = lambda s_: STEPS.index(s_)
+    c = [aff[k(s_)] & _at(fg, *s_) for s_ in _RING]
+    def edge(i, j):
+        (ay, ax), (by, bx) = _RING[i], _RING[j]; return c[i] & c[j] & _at(aff[k((by - ay, bx - ax))], ay, ax)
+    link = [edge(i, (i + 1) % 8) for i in range(8)]; chord = {j: edge(j, (j + 2) % 8) for j in (1, 3, 5, 7)}
+    V = sum(x.int() for x in c); E = sum(x.int() for x in link) + sum(x.int() for x in chord.values())
+    T = sum((link[j] & link[(j + 1) % 8] & chord[j]).int() for j in (1, 3, 5, 7))
+    A = (chord[1] | (link[1] & link[2])) & (chord[3] | (link[3] & link[4])) & (chord[5] | (link[5] & link[6])) & (chord[7] | (link[7] & link[0]))
+    return V - E + T + A.int(), c
+
+
+def spurs_and_bridges(aff, fg):
+    """The two things that are wrong with a pixel (a staircase has neither):
+    spur    fewer than 2 face connections: a pixel sticking out, or hanging on by a corner
+    bridge  the pixels it is connected to fall into 2 or more groups without it: the object is one pixel wide there"""
+    sp, br, _ = _flags(aff, fg); return sp, br
+
+
+def _flags(aff, fg):
+    """Spurs, bridges, and the ring masks. Neighbors outside the frame count as copies of the pixel on the frame (the
+    clamped lookup ``warp_affinity`` and the flow solver use), so a cell that runs off the edge of the crop is not flagged
+    there: past the frame it continues, and the targets treat it that way."""
+    B, H, W = fg.shape; dev = fg.device
+    iy = torch.arange(-1, H + 1, device=dev).clamp_(0, H - 1); ix = torch.arange(-1, W + 1, device=dev).clamp_(0, W - 1)
+    fgp = fg.index_select(1, iy).index_select(2, ix); affp = aff.index_select(2, iy).index_select(3, ix)
+    face = sum((affp[STEPS.index(d)] & _at(fgp, *d)).int() for d in _FACE)
+    C, c = _groups_around(affp, fgp)
+    crop = lambda t: t[..., 1:-1, 1:-1]
+    return crop(fgp & (face < 2)), crop(fgp & (C >= 2)), [crop(ci) for ci in c]
+
+
+_cand_const: dict = {}
+
+
+def _cand_tables(dev):
+    """Index tables of the candidate search, per device: ring offsets, the step index toward each ring neighbor, the step
+    between ring neighbors i and j of every ring link, and for every ring position its (up to 4) adjacent positions."""
+    key = str(dev)
+    if key not in _cand_const:
+        t = lambda v: torch.tensor(v, device=dev)
+        pairs = [(i, (i + 1) % 8) for i in range(8)] + [(j, (j + 2) % 8) for j in (1, 3, 5, 7)]
+        adj = [(_ADJ[j] + [j] * 4)[:4] for j in range(8)]; adj_ok = [[True] * len(_ADJ[j]) + [False] * (4 - len(_ADJ[j])) for j in range(8)]
+        _cand_const[key] = dict(RY=t([s_[0] for s_ in _RING]), RX=t([s_[1] for s_ in _RING]), RK=t([STEPS.index(s_) for s_ in _RING]),
+                                PI=t([i for i, _ in pairs]), PJ=t([j for _, j in pairs]),
+                                PK=t([STEPS.index((_RING[j][0] - _RING[i][0], _RING[j][1] - _RING[i][1])) for i, j in pairs]),
+                                ADJ=t(adj), ADJOK=t(adj_ok), IDX=torch.arange(8, device=dev), CARD=(torch.arange(8, device=dev) % 2 == 1))
+    return _cand_const[key]
+
+
+def _complete_candidates(aff, fg, sp, br, todo, Rp, yp, xp, K, uy, ux):
+    """For every pixel of `todo`: the best background neighbor to add as a copy of it, and how much of that neighbor its
+    original object covers. A bridge wants a position that reconnects two of the groups around it, a spur a face neighbor;
+    among those the best-covered position wins (a fixed order without sampling points). All 8 positions of all listed
+    pixels are evaluated in a handful of batched operations.
+    Returns b, y, x, my, mx, cover, ok, own_cover (vectors over the todo pixels)."""
+    B, nw, H, W = Rp.shape; dev = Rp.device; c = _cand_tables(dev); b, y, x = todo.nonzero(as_tuple=True); n = b.numel()
+    if not n:
+        z = torch.zeros(0, dtype=torch.long, device=dev); f0 = torch.zeros(0, device=dev); return z, z, z, z, z, f0, torch.zeros(0, dtype=torch.bool, device=dev), f0
+    ry, rx = y[None] + c["RY"][:, None], x[None] + c["RX"][:, None]; inside = (ry >= 0) & (ry < H) & (rx >= 0) & (rx < W)
+    ryc, rxc = ry.clamp(0, H - 1), rx.clamp(0, W - 1); b8 = b[None].expand(8, n)
+    fgr = fg[b8, ryc, rxc] & inside
+    cc = aff[c["RK"][:, None], b8, y[None], x[None]] & fgr                                     # connected ring neighbors (8, n)
+    free = inside & ~fg[b8, ryc, rxc]
+    I, J = c["PI"], c["PJ"]
+    ed = cc[I] & cc[J] & aff[c["PK"][:, None], b[None].expand(12, n), ryc[I], rxc[I]]                        # links among ring neighbors (12, n)
+    A = torch.zeros((n, 8, 8), device=dev); A[:, c["IDX"], c["IDX"]] = 1.0
+    A[:, I, J] = ed.T.float(); A[:, J, I] = ed.T.float()
+    for _ in range(3): A = (A @ A).clamp_(max=1.0)                                             # paths of up to 8 links
+    lab = torch.where((A > 0) & cc.T.unsqueeze(1), c["IDX"].view(1, 1, 8), torch.full_like(c["IDX"].view(1, 1, 8), 99)).amin(-1).T   # (8, n)
+    lab = torch.where(cc, lab, torch.full_like(lab, 99))
+    la = lab[c["ADJ"]]; ok4 = c["ADJOK"].unsqueeze(-1) & cc[c["ADJ"]]                          # (8, 4, n)
+    lo = torch.where(ok4, la, torch.full_like(la, 99)).amin(1); hi = torch.where(ok4, la, torch.full_like(la, -1)).amax(1)
+    merges = lo < hi; touches = hi >= 0
+    if uy is not None:
+        cov = _cover_at(Rp, yp, xp, uy, ux, K, b8, y[None].expand(8, n), x[None].expand(8, n), ryc, rxc)
+        own = _cover_at(Rp, yp, xp, uy, ux, K, b, y, x, y, x)
+    else:
+        cov = torch.zeros((8, n), device=dev); own = torch.zeros(n, device=dev)
+    is_br = br[b, y, x]; is_sp = sp[b, y, x]; card = c["CARD"][:, None]
+    score = 4.0 * (merges & is_br) + 2.0 * (card & is_sp) + cov + 0.001 * card - 0.0001 * c["IDX"][:, None]
+    score = torch.where(free & touches & ((merges & is_br) | (card & is_sp)), score, torch.full_like(score, -1.0))
+    best, j = score.max(0); n_ = torch.arange(n, device=dev)
+    return b, y, x, ryc[j, n_], rxc[j, n_], cov[j, n_], best >= 0, own
+
+
+def _cover_at(Rp, yp, xp, uy, ux, K, b, y, x, my, mx):
+    """How much of new pixel (b, my, mx) the original object of pixel (b, y, x) covers: the bilinear weights of the four source
+    pixels around the new pixel's sampling point that the source pixel of (b, y, x) reaches in the source graph.
+    Index arrays of any (matching) shape."""
+    vy, vx = uy[b, my, mx], ux[b, my, mx]; y0 = torch.floor(vy); x0 = torch.floor(vx); fy = vy - y0; fx = vx - x0
+    oy = (y0.long() - yp[b, y, x].long()).unsqueeze(-1) + torch.tensor([0, 0, 1, 1], device=vy.device)
+    ox = (x0.long() - xp[b, y, x].long()).unsqueeze(-1) + torch.tensor([0, 1, 0, 1], device=vy.device)
+    R = Rp.permute(0, 2, 3, 1)[b, y, x].unsqueeze(-2).expand(*oy.shape, Rp.shape[1])           # (..., 4, nw)
+    wt = torch.stack([(1 - fy) * (1 - fx), (1 - fy) * fx, fy * (1 - fx), fy * fx], -1)
+    return (wt * _reach_bit(R, oy, ox, K)).sum(-1)
+
+
+def _refresh_exact(aff, fg, Rp, yp, xp, K, b, y, x):
+    """``warp_affinity`` again, in place, for the listed pixels only (their foreground flag and 8 outgoing connections, with
+    the same clamped lookups at the frame edge). List a changed pixel together with its 8 neighbors to update both ends."""
+    B, nw, H, W = Rp.shape; W2 = 2 * K + 1; cb = K * W2 + K; dev = Rp.device
+    if not b.numel(): return aff, fg
+    fg[b, y, x] = ((Rp[b, cb // BITS_PER_WORD, y, x] >> (cb % BITS_PER_WORD)) & 1).bool()
+    ks = torch.tensor(NB, device=dev).view(8, 1); b8 = b[None]
+    qy = (y[None] + torch.tensor([STEPS[k][0] for k in NB], device=dev).view(8, 1)).clamp_(0, H - 1)
+    qx = (x[None] + torch.tensor([STEPS[k][1] for k in NB], device=dev).view(8, 1)).clamp_(0, W - 1)
+    v = _reach_bit(Rp[b, :, y, x].unsqueeze(0).expand(8, -1, -1), (yp[b8, qy, qx] - yp[b, y, x]).long(), (xp[b8, qy, qx] - xp[b, y, x]).long(), K) & fg[b8, qy, qx]
+    aff[ks, b8, y, x] = v & fg[b, y, x]
+    return aff, fg
+
+
+def _around(b, y, x, H, W):
+    """The listed pixels and their 8 neighbors (inside the frame), as index vectors."""
+    dev = b.device; d = torch.tensor(STEPS, device=dev)
+    yy = (y[None] + d[:, 0:1]); xx = (x[None] + d[:, 1:2]); ok = (yy >= 0) & (yy < H) & (xx >= 0) & (xx < W)
+    return b[None].expand(9, -1)[ok], yy[ok], xx[ok]
+
+
+def _erase(aff, fg, Rp, gone):
+    """Remove pixels with all their connections (dense; clamped lookups at the frame edge, as ``warp_affinity``)."""
+    B, H, W = fg.shape; dev = fg.device
+    iy = torch.arange(-1, H + 1, device=dev).clamp_(0, H - 1); ix = torch.arange(-1, W + 1, device=dev).clamp_(0, W - 1)
+    gp = gone.index_select(1, iy).index_select(2, ix)
+    to_gone = torch.stack([gp[:, 1 + STEPS[k][0]:1 + STEPS[k][0] + H, 1 + STEPS[k][1]:1 + STEPS[k][1] + W] for k in range(9)])
+    Rp *= (~gone).unsqueeze(1)
+    return aff & ~gone.unsqueeze(0) & ~to_gone, fg & ~gone
+
+
+def complete_rule(Rp, yp, xp, K, uy=None, ux=None, count=False, notch="veto"):
+    """Cleanup of the warped graph: spurs and one-pixel bridges only (``spurs_and_bridges``; a staircase is left alone), with
+    COMPLETING preferred over erasing where the original object supports it. Fixed stages, each decided for all pixels at
+    once; no iteration.
+
+      join    a flagged pixel in the corner of three sound, mutually connected pixels takes one of their source pixels
+              (the one-pixel bump of one side of a contact into the other side)
+      add     a bridge gets the background neighbor that reconnects two of the groups around it, the one the original
+              covers most. A spur gets its best-covered background face neighbor if the original covers the spur and that
+              neighbor together by more than half (cover(spur) + cover(neighbor) > 1): then keeping both changes the covered
+              area less than erasing the spur. With ``notch="veto"`` (default) a spur is not completed when that would leave
+              a new one-pixel inset (a background pixel with 3 or more cell pixels among its 4 face neighbors).
+      erase   a spur that is still left is erased if that is safe: with all such spurs gone, none of their neighbors turns
+              into a spur or a bridge. A spur that is not safe to erase gets its best face neighbor added instead.
+
+    Pixels on the frame of the crop are never changed, and a neighbor outside the frame counts as a copy of the pixel on the
+    frame (as in ``warp_affinity`` and the flow solver): a cell that runs off the crop continues there.
+    Every added pixel is a copy of the pixel it supports (it takes that pixel's source pixel), so its connections come from
+    the original graph: nothing can be connected across an original boundary, and no gap can be bridged that the original
+    does not bridge. uy, ux: the sampling points (``GraphSources``); without them, positions are taken in a fixed order.
+    Rp (B, nw, H, W), yp, xp (B, H, W) are changed in place. Returns aff, fg, and with ``count`` (joined, erased, added, left)."""
+    B, nw, H, W = Rp.shape
+    aff, fg = warp_affinity(Rp, yp, xp, K); sp, br = spurs_and_bridges(aff, fg)
+    frame = torch.zeros((1, H, W), dtype=torch.bool, device=fg.device); frame[:, 0] = frame[:, -1] = True; frame[:, :, 0] = frame[:, :, -1] = True
+    bad = (sp | br) & ~frame; sound = fg & ~bad                                   # pixels on the frame are left alone: past it, the cell continues
+    # join
+    e = _blocks(aff[_FWD]); top, bot, left, right, dia, anti = e; S = torch.cat([Rp, yp.unsqueeze(1).long(), xp.unsqueeze(1).long()], 1); new = S.clone()
+    ka, kb, kc, kd = sound[:, :-1, :-1], sound[:, :-1, 1:], sound[:, 1:, :-1], sound[:, 1:, 1:]; joined = torch.zeros_like(fg)
+    for ok, (py, px), dx in ((kb & kc & kd & right & bot & anti, (0, 0), 1), (ka & kc & kd & left & bot & dia, (0, 1), -1),
+                             (ka & kb & kd & top & right & dia, (1, 0), 1), (ka & kb & kc & top & left & anti, (1, 1), -1)):
+        here = F.pad(ok, (px, 1 - px, py, 1 - py)) & bad & ~joined; new = torch.where(here.unsqueeze(1), torch.roll(S, shifts=-dx, dims=3), new); joined |= here
+    Rp.copy_(new[:, :nw]); yp.copy_(new[:, nw].to(yp.dtype)); xp.copy_(new[:, nw + 1].to(xp.dtype))
+    added = torch.zeros_like(fg); erased = torch.zeros_like(fg); supports = torch.zeros_like(fg)
+
+    def add(b, y, x, my, mx, sel):
+        bb, yy, xx, my, mx = b[sel], y[sel], x[sel], my[sel], mx[sel]
+        Rp[bb, :, my, mx] = Rp[bb, :, yy, xx]; yp[bb, my, mx] = yp[bb, yy, xx]; xp[bb, my, mx] = xp[bb, yy, xx]; added[bb, my, mx] = True
+        supports[bb, yy, xx] = True                                             # a completed pixel is never erased afterward
+
+    # ---- add
+    b, y, x, my, mx, cm, ok, cp = _complete_candidates(aff, fg, sp, br, bad & ~joined, Rp, yp, xp, K, uy, ux)
+    if b.numel():
+        sel = ok & (br[b, y, x] | (cp + cm > 1.0)); is_sp = sel & ~br[b, y, x]
+        if notch == "veto":
+            fc = lambda f: sum(_at(f, *d).int() for d in _FACE)
+            mm = torch.zeros_like(fg); mm[b[is_sp], my[is_sp], mx[is_sp]] = True; mb = torch.zeros_like(fg); mb[b[sel & ~is_sp], my[sel & ~is_sp], mx[sel & ~is_sp]] = True
+            fa = fg | mm | mb; new_notch = (~fa & (fc(fa) >= 3)) & ~(~fg & (fc(fg) >= 3))
+            badm = mm & torch.stack([_at(new_notch, *d) for d in _FACE]).any(0); sel = sel & ~(is_sp & badm[b, my, mx])
+        add(b, y, x, my, mx, sel)
+    # ---- erase what is safe to erase, complete the rest (the graph is read once more here; later changes are local)
+    aff, fg = warp_affinity(Rp, yp, xp, K); sp2, br2, c = _flags(aff, fg)
+    cand = sp2 & ~br2 & ~added & ~supports & ~frame
+    s1, b1 = spurs_and_bridges(aff, fg & ~cand); hurt = (s1 | b1) & ~(sp2 | br2)
+    inner = lambda f: torch.stack([aff[k] & _at(f, *STEPS[k]) for k in NB]).any(0) & f     # has a connection inside the crop
+    hurt = hurt | (inner(fg) & ~inner(fg & ~cand) & ~cand)                    # would be left with none: stranded on the frame
+    unsafe = cand & torch.stack([ci & _at(hurt, *s_) for ci, s_ in zip(c, _RING)]).any(0)
+    erase = cand & ~unsafe; erased |= erase
+    aff, fg = _erase(aff, fg, Rp, erase)
+    b, y, x, my, mx, cm, ok, _ = _complete_candidates(aff, fg, sp2, br2, unsafe & ~frame, Rp, yp, xp, K, uy, ux)
+    if b.numel():
+        add(b, y, x, my, mx, ok)
+        aff, fg = _refresh_exact(aff, fg, Rp, yp, xp, K, *_around(b[ok], my[ok], mx[ok], H, W))
+    if not count: return aff, fg, None
+    s3, b3 = spurs_and_bridges(aff, fg)
+    return aff, fg, (int(joined.sum()), int(erased.sum()), int(added.sum()), int(((s3 | b3) & ~frame).sum()))   # left: inside the frame
+
+
 CLEAN_ROUNDS = 12
 
 
-def graph_to_flows_batch(src: GraphSources, device, n_iter=None, verbose=False, clean="blocks"):
+def graph_to_flows_batch(src: GraphSources, device, n_iter=None, verbose=False, clean="complete"):
     """Graph-route counterpart of flows.masks_to_flows_batch (GPU fast path): same Result fields, same solver. ``labels`` is
     the foreground (1 inside cells): instance ids do not exist on this route and nothing downstream of the solver reads them.
 
     ``clean``: what happens to spurs of the warped graph before the targets are computed.
-        "blocks"    (default) ``block_rule``: the result is built from fully connected 2 x 2 blocks only, so it has no spur
+        "complete"  (default) ``complete_rule``: spurs and one-pixel bridges only; completed where the original object
+                    supports it (placed by coverage, using the sampling points), erased where that is safe. A staircase is
+                    left alone. Fixed stages, no iteration.
+        "blocks"    ``block_rule``: the result is built from fully connected 2 x 2 blocks only, so it has no spur
                     by construction and a second application changes nothing. One pass, all pixels in parallel.
         "support"   ``remove_spurs``: the mask pipeline's support rule, one pass. Finds the same pixels on real data, but
                     only deletes (leaves one-pixel gaps in contacts) and has no proof.
@@ -772,7 +1035,9 @@ def graph_to_flows_batch(src: GraphSources, device, n_iter=None, verbose=False, 
         "graph"     ``despur`` only; loose pixels stay foreground (for comparison, not for training)"""
     from .flows import _extend_centers_torch_grid
     s = src.to(device); B, _, H, W = s.Rp.shape
-    if clean == "blocks":
+    if clean == "complete":
+        aff, fg, _ = complete_rule(s.Rp, s.yp, s.xp, s.K, s.uy, s.ux)
+    elif clean == "blocks":
         aff, fg, _ = block_rule(s.Rp, s.yp, s.xp, s.K)
     elif clean == "redecide":
         aff, fg, _ = redecide(s.Rp, s.yp, s.xp, s.K)

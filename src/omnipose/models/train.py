@@ -60,7 +60,7 @@ def train(self, train_data, train_labels, train_links=None,
           weight_decay=0.00001, batch_size=8, num_workers=-1, nimg_per_epoch=None,
           do_rescale=False, min_train_masks=5, netstr=None, tyx=None, timing=False, do_autocast=None,
           affinity_field=False, sym_kernels=False,
-          symmetry_weight=0.0, compile=False, graph_aug=False, graph_clean="blocks", graph_interp="vote",
+          symmetry_weight=0.0, compile=False, graph_aug=None, graph_clean="complete", graph_interp="vote",
           cuda_graph=False, gpu_augment=False, gpus=None, channels_last=None, **kwargs):
 
     """ train network with images train_data 
@@ -1047,11 +1047,15 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                netstr=None, do_autocast=None, tyx=None, timing=False,
                sym_kernels=False,
                symmetry_weight=0.0, compile=False,
-               norm_params=None, channel_axis=None, graph_aug=False, graph_clean="blocks", graph_interp="vote",
+               norm_params=None, channel_axis=None, graph_aug=None, graph_clean="complete", graph_interp="vote",
                cuda_graph=False, gpu_augment=False, gpus=None, channels_last=None):
     """ train function uses loss function core_loss in models.py """
 
     # Resolve num_workers: -1 means "auto" (use workers when GPU is available)
+    # Graph route (core/affinity_warp.py): the affinity graph is augmented instead of labels + links. 2D only, and not
+    # with gpu_augment (label route only). Opt-in: None (the default) keeps the label route.
+    if graph_aug is None:
+        graph_aug = False
     if num_workers < 0:
         if self.device.type != 'cpu':
             num_workers = min(4, max(1, (os.cpu_count() or 4) // 2))
@@ -1334,7 +1338,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
               'device': self.device,
               'affinity_field': affinity_field,
               'graph_aug': bool(graph_aug),      # augment the affinity graph instead of labels (core/affinity_warp.py)
-              'graph_clean': graph_clean,        # spurs of the warped graph: "blocks" | "support" | "none" | "redecide" | "fg" | "graph"
+              'graph_clean': graph_clean,        # spurs of the warped graph: "complete" | "blocks" | "support" | "none" | "redecide" | "fg" | "graph"
               'graph_interp': graph_interp,      # graph resampling: "vote" | "nearest"
               'allow_blank_masks': self.allow_blank_masks,
               'timing': timing,

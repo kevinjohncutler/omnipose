@@ -435,3 +435,67 @@ def test_forward_planes_hold_the_whole_graph(K):
     S = tuple(torch.stack([c[i] for c in crops]) for i in range(3))
     E, f = aw._forward_edges(*S, K); a = aw._assemble(E, f); ar, fr = aw.warp_affinity(*S, K)
     assert torch.equal(a, ar) and torch.equal(f, fr)
+
+
+# ----------------------------------------------------------------------------- complete before erasing (the default cleanup)
+def _thin_scene():
+    """Diagonal filaments 2 to 3 px wide, a hairpin with touching arms (linked pieces), and a block."""
+    lab = np.zeros((120, 120), np.int32); yy, xx = np.mgrid[:120, :120]
+    for i, (w, off) in enumerate(((2.0, -40), (2.5, 0), (3.0, 40)), start=1):
+        lab[(np.abs(yy - xx - off) < w / np.sqrt(2) * 1.0) & (yy > 5) & (yy < 115) & (xx > 5) & (xx < 115)] = i
+    lab[90:96, 10:50] = 4; lab[96:102, 10:50] = 6; lab[90:102, 50:56] = 5
+    return lab, {(4, 5), (5, 6)}
+
+
+def _complete_batch(seed=0, n=10, K=4):
+    lab, links = _thin_scene(); R = torch.from_numpy(aw.build_reach(lab, links, K=K)); rng = np.random.default_rng(seed); out = []
+    for _ in range(n):
+        uy, ux = _coords((96, 96), rng.uniform(-4, 4), rng.uniform(-4, 4), rng.uniform(0.67, 1.4), rng.uniform(0, 2 * np.pi), lab.shape)
+        Rp, yp, xp, cy, cx = aw._vote(R.reshape(R.shape[0], -1), *(torch.tensor(v).view(1, 1, 1) for v in (0, lab.shape[0], lab.shape[1])), uy[None], ux[None], ["zeros"], K, coords=True)
+        out.append((Rp[0], yp[0], xp[0], cy[0], cx[0]))
+    return lab, links, [torch.stack([o[i] for o in out]) for i in range(5)]
+
+
+def test_complete_rule_keeps_boundaries_and_removes_spurs_and_bridges():
+    lab, links, (Rp, yp, xp, uy, ux) = _complete_batch(); K = 4; comp = torch.from_numpy(_components(lab, links))
+    a0, f0 = aw.warp_affinity(Rp, yp, xp, K); sp0, br0 = aw.spurs_and_bridges(a0, f0)
+    aff, fg, (nj, ne, na, left) = aw.complete_rule(Rp, yp, xp, K, uy, ux, count=True)
+    assert (sp0 | br0).sum() > 20 and na > 0 and ne > 0
+    assert left <= 0.1 * int((sp0 | br0).sum())                                # nearly everything flagged is resolved in one pass
+    c = comp[yp.long(), xp.long()]
+    for k in aw.NB:                                                             # no connection between two objects (graph read from the sources)
+        dy, dx = aw.STEPS[k]; inner = aw._at(torch.ones_like(fg), dy, dx)
+        assert not (aff[k] & inner & (c != torch.roll(c, (-dy, -dx), (1, 2)))).any()
+    a2, f2 = aw.warp_affinity(Rp, yp, xp, K); assert torch.equal(a2, aff) and torch.equal(f2, fg)
+
+
+def test_complete_rule_keeps_thin_filaments_whole():
+    """Every object that is one connected piece after the plain warp is still one piece afterward."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    lab, links, (Rp, yp, xp, uy, ux) = _complete_batch(seed=3); K = 4; comp = _components(lab, links)
+    def pieces(aff, fg, i):
+        A, Fg = aff[:, i].numpy(), fg[i].numpy(); H, W = Fg.shape; idx = np.arange(H * W).reshape(H, W); r, cc = [], []
+        for k in aw.NB:
+            dy, dx = aw.STEPS[k]; ys = slice(max(0, -dy), H - max(0, dy)); xs = slice(max(0, -dx), W - max(0, dx)); yd = slice(max(0, dy), H + min(0, dy)); xd = slice(max(0, dx), W + min(0, dx))
+            m = A[k][ys, xs] & Fg[ys, xs] & Fg[yd, xd]; r.append(idx[ys, xs][m]); cc.append(idx[yd, xd][m])
+        r = np.concatenate(r); cc = np.concatenate(cc); _, l = connected_components(coo_matrix((np.ones(len(r), bool), (r, cc)), shape=(H * W, H * W)), directed=False); return np.where(Fg, l.reshape(H, W) + 1, 0)
+    a0, f0 = aw.warp_affinity(Rp, yp, xp, K); obj0 = comp[yp.numpy(), xp.numpy()]
+    y0, x0 = yp.clone(), xp.clone()
+    aff, fg, _ = aw.complete_rule(Rp, yp, xp, K, uy, ux); obj1 = comp[yp.numpy(), xp.numpy()]
+    for i in range(Rp.shape[0]):
+        p0, p1 = pieces(a0, f0, i), pieces(aff, fg, i)
+        for o in np.unique(obj0[i][f0[i].numpy()]):
+            n0 = len(np.unique(p0[(obj0[i] == o) & f0[i].numpy()])); before = (obj1[i] == o) & fg[i].numpy()
+            if n0 == 1 and before.sum() > 20:
+                assert len(np.unique(p1[before])) == 1
+
+
+def test_both_augmentation_paths_hand_over_sampling_points():
+    lab, links = _scene(); K = 4; reach = aw.build_reach(lab, links, K=K); img = (lab > 0).astype(np.float32)[None] + 0.1
+    for device in (None, torch.device("cpu")):
+        np.random.seed(2); torch.manual_seed(2)
+        res = aug.random_rotate_and_resize([img] * 3, [lab] * 3, scale_range=1.5, tyx=(64, 64), nchan=1, device=device, reach=[reach] * 3, reach_K=K, reach_interp="vote")
+        src = res[1]; assert isinstance(src, aw.GraphSources) and src.uy is not None and tuple(src.uy.shape) == (3, 64, 64)
+        s = src.to(torch.device("cpu")); r = aw.graph_to_flows_batch(s, torch.device("cpu"))
+        assert torch.isfinite(r.T).all() and (r.labels > 0).any()
