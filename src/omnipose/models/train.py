@@ -60,8 +60,8 @@ def train(self, train_data, train_labels, train_links=None,
           weight_decay=0.00001, batch_size=8, num_workers=-1, nimg_per_epoch=None,
           do_rescale=False, min_train_masks=5, netstr=None, tyx=None, timing=False, do_autocast=None,
           affinity_field=False, sym_kernels=False,
-          symmetry_weight=0.0, compile=False, graph_aug=None, graph_clean="complete", graph_interp="vote",
-          cuda_graph=False, gpu_augment=False, gpus=None, channels_last=None, **kwargs):
+          symmetry_weight=0.0, compile=None, graph_aug=None, graph_clean="complete", graph_interp="vote",
+          cuda_graph=False, gpu_augment=None, gpus=None, channels_last=None, ndtorch=None, **kwargs):
 
     """ train network with images train_data 
     
@@ -147,11 +147,12 @@ def train(self, train_data, train_labels, train_links=None,
             kernels, so it helps most where the step is short (2D, mixed precision: 1.54x on an RTX 4090)
             and little where the GPU is the bottleneck (3D). Works with compile (the compiled network is captured too); ignored with multi-GPU DataParallel.
 
-        gpu_augment: bool (default, False)
+        gpu_augment: None or bool (default, None)
             augment each batch on the GPU in the main process, batched (transforms.augment_gpu), right before
             the flow labels, with the training images kept on the GPU. Dataloader workers (if any) then only
-            fetch arrays. NVIDIA GPUs only; ignored elsewhere and with graph_aug. Same augmentation families
-            and parameter distributions as the default path, not the same random stream.
+            fetch arrays. NVIDIA and Apple GPUs; ignored elsewhere. Same augmentation families and parameter
+            distributions as the per-crop path, not the same random stream. None: on for the graph route
+            (2D) on a GPU, off otherwise.
 
         gpus: None, int, or list of CUDA device ids (default, None)
             train on several GPUs with DistributedDataParallel, one process per GPU. An int N uses the
@@ -166,10 +167,23 @@ def train(self, train_data, train_labels, train_links=None,
             statistics are averaged across GPUs every epoch). Works with cuda_graph (the whole step,
             including the gradient all-reduce and the update, is captured; set the environment variable
             OMNIPOSE_DDP_GRAPH=eager_allreduce to capture forward and backward only and all-reduce
-            eagerly), gpu_augment, compile, and torchnd-converted networks. Needs NCCL (Linux) for
+            eagerly), gpu_augment, compile, and ndtorch-converted networks. Needs NCCL (Linux) for
             cuda_graph; elsewhere the gloo backend is used without graphs. ``gpus=1`` trains on one GPU and
             skips the automatic DataParallel calibration that otherwise runs on multi-GPU machines. Inside an
             already initialized process group (torchrun), each process trains as its rank without spawning.
+
+        compile: None or bool (default, None)
+            run the network through torch.compile while training (eval stays uncompiled). None: on for runs of at least 1000
+            steps on an Apple GPU (network step 1.2x to 1.4x faster on an M5 Max), off on NVIDIA, where it slowed 2D
+            mixed-precision training with ndtorch. The first run with a given batch and crop size, precision, GPU, and
+            PyTorch version compiles for 10 to 25 s on a Mac and up to about 2 minutes on NVIDIA; the result is kept in
+            ~/.cache/torch/inductor and later runs start in seconds.
+
+        ndtorch: None or bool (default, None)
+            train with ndtorch's convolution, batch-norm, and upsampling kernels (Metal and Triton) in place of
+            PyTorch's: the same network, weights, and gradients to rounding. PyTorch's layers are put back after
+            training. None: on when the ndtorch package is installed. M5 Max, one step
+            of the U-Net: 3D fp32 854 to 262 ms, 3D mixed 933 to 131 ms, 2D mixed 197 to 137 ms.
 
         do_autocast: None or bool (default, None)
             mixed-precision training (float16 autocast with a gradient scaler). None picks it for 3D on
@@ -288,7 +302,7 @@ def _train_step(self, x, lbl, symmetry_weight=0):
 # Measured on an RTX 5060 Ti: which order trains faster, by precision and dimension.
 # Autocast (fp16/bf16) runs cuDNN's tensor-core kernels, which are NHWC kernels: with channels-first tensors cuDNN
 # wraps each of them in two layout transposes. In fp32 (exact or TF32) the channels-first kernels (cuDNN's and
-# torchnd's Triton forward) are faster, so channels-last loses there.
+# ndtorch's Triton forward) are faster, so channels-last loses there.
 _CHANNELS_LAST_AUTO = {('amp', 2): True, ('amp', 3): True, ('fp32', 2): False, ('fp32', 3): False}
 
 
@@ -300,6 +314,45 @@ def _use_autocast(self, requested):
     if use:
         models_logger.info('>>>> 3D on an NVIDIA GPU: training with mixed precision (do_autocast=False for fp32)')
     return use
+
+
+def _use_ndtorch(self, requested):
+    """Resolve train(ndtorch=...): None means on for NVIDIA and Apple GPUs when the package is installed. 2D mixed precision,
+    seconds per epoch: RTX 5060 Ti 2.61 to 1.72; with CUDA graphs, TITAN RTX 3.31 to 2.37."""
+    if requested is False or self.device.type not in ('cuda', 'mps'):
+        return False
+    try:
+        import ndtorch  # noqa: F401
+    except ImportError:
+        if requested:
+            raise
+        return False
+    return True
+
+
+# Training steps after which compiling has paid for itself, even from an empty cache (measured, rounded up). NVIDIA is not here:
+# in real 2D mixed-precision training, compiling made ndtorch's layers slower on both cards tried (RTX 5060 Ti 1.72 to 2.04 s per
+# epoch, TITAN RTX 2.31 to 2.60), although the network step alone, channels-first, was faster.
+_COMPILE_AFTER = {'mps': 1000}
+
+
+def _use_compile(self, requested, steps):
+    """Resolve train(compile=...): None compiles runs of at least _COMPILE_AFTER steps on an Apple GPU."""
+    if requested is not None:
+        return bool(requested)
+    return steps >= _COMPILE_AFTER.get(self.device.type, float('inf'))
+
+
+def _let_compile_cache_ndtorch():
+    """PyTorch does not cache traces that contain a custom autograd function (ndtorch's convolutions), so every compiled run
+    would repeat that part of the work (15 s instead of 8 s to start on a TITAN RTX). The cache key covers the function's
+    forward and backward (tests/test_compile_cache.py), so it is safe to allow."""
+    try:
+        from torch._functorch.autograd_function import autograd_function_apply
+        if hasattr(autograd_function_apply, '_cacheable'):
+            autograd_function_apply._cacheable = True
+    except ImportError:
+        pass
 
 
 def _channels_last_format(dim):
@@ -1046,14 +1099,13 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                do_rescale=False, affinity_field=False,
                netstr=None, do_autocast=None, tyx=None, timing=False,
                sym_kernels=False,
-               symmetry_weight=0.0, compile=False,
+               symmetry_weight=0.0, compile=None,
                norm_params=None, channel_axis=None, graph_aug=None, graph_clean="complete", graph_interp="vote",
-               cuda_graph=False, gpu_augment=False, gpus=None, channels_last=None):
+               cuda_graph=False, gpu_augment=None, gpus=None, channels_last=None, ndtorch=None):
     """ train function uses loss function core_loss in models.py """
 
     # Resolve num_workers: -1 means "auto" (use workers when GPU is available)
-    # Graph route (core/affinity_warp.py): the affinity graph is augmented instead of labels + links. 2D only, and not
-    # with gpu_augment (label route only). Opt-in: None (the default) keeps the label route.
+    # Graph route (core/affinity_warp.py, 2D): augment the affinity graph instead of labels + links. Off unless asked for.
     if graph_aug is None:
         graph_aug = False
     if num_workers < 0:
@@ -1192,9 +1244,22 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         core_logger.info(f'>>>> ntrain = {nimg}')
     
     # ------------------------------------------------------------------ #
+    # ndtorch's kernels (a class swap of the layers: same modules, parameters, and state_dict), undone after training
+    # ------------------------------------------------------------------ #
+    self._ndtorch = _use_ndtorch(self, ndtorch)
+    if self._ndtorch:
+        from ndtorch import convert
+        convert(self.net)
+        models_logger.info('>>>> Training with ndtorch kernels (ndtorch=False for PyTorch\'s)')
+
+    # ------------------------------------------------------------------ #
     # Optional: compile model with torch.compile (persists after training)
     # ------------------------------------------------------------------ #
+    _per_epoch = nimg if nimg_per_epoch is None else min(nimg, nimg_per_epoch)
+    compile = _use_compile(self, compile, self.n_epochs * -(-_per_epoch // self.batch_size))
     if compile:
+        if self._ndtorch:
+            _let_compile_cache_ndtorch()
         # Point Inductor cache to a persistent directory so compiled Triton
         # kernels survive reboots. The cache is keyed on graph hash + tensor
         # shapes + PyTorch version + GPU model, so stale entries are safe.
@@ -1204,8 +1269,8 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
 
         models_logger.info(
             '>>>> Compiling model with torch.compile. '
-            'First run compiles Triton kernels (~60s); cached to %s for reuse. '
-            'Expect 1.3-1.5x speedup once warmed up.', _cache_dir
+            'The first run with these settings takes up to a minute to start; the result is kept in %s. '
+            'compile=False (--no-compile) switches it off.', _cache_dir
         )
         self.net = torch.compile(self.net)
 
@@ -1276,12 +1341,19 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
 
     # Batched GPU augmentation in the main process (transforms.augment_gpu); workers only fetch arrays
     self._gpu_augment = None
+    if gpu_augment is None:      # default: on for the graph route on a GPU
+        gpu_augment = bool(graph_aug) and self.device.type in ('cuda', 'mps')
+        if gpu_augment:
+            from ..transforms.augment_gpu import _simplex_batched
+            try:
+                _simplex_batched()
+            except ImportError as exc:
+                models_logger.warning(f'>>>> batched GPU augmentation is off, crops are augmented one by one: {exc}')
+                gpu_augment = False
     gpu_augment = bool(gpu_augment)
     if gpu_augment:
-        why_not = ('not on an NVIDIA GPU' if self.device.type != 'cuda' else
-                   'graph_aug is on (label route only)' if graph_aug else None)
-        if why_not:
-            models_logger.warning(f'>>>> gpu_augment ignored: {why_not}')
+        if self.device.type not in ('cuda', 'mps'):
+            models_logger.warning('>>>> gpu_augment ignored: not on a GPU')
             gpu_augment = False
 
     t0 = time.time()
@@ -1632,6 +1704,10 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         self._graphed_flows = None
         self.cuda_graph = False
         self._gpu_augment = None       # frees the GPU source cache
+        if self._ndtorch:
+            from ndtorch import convert
+            convert(self.net, undo=True)
+            self._ndtorch = False
         if isinstance(self.net, nn.parallel.DistributedDataParallel):
             self.net = self.net.module     # eval and save use the plain network
         if getattr(self, 'channels_last', False):
