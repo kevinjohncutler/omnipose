@@ -1148,7 +1148,8 @@ def _copy_listed(Rp, yp, xp, b, y, x, my, mx, sel):
     """Every selected pixel (b, y, x) hands its source to (b, my, mx), in place. When several choose the same pixel, the last
     one in reading order wins, as in the listed version on the host (there the order is not defined on a GPU)."""
     B, _, H, W = Rp.shape; n = B * H * W; to = (b * H + my) * W + mx; frm = (b * H + y) * W + x
-    win = torch.full((n,), -1, dtype=torch.long, device=Rp.device).scatter_reduce_(0, to, torch.where(sel, frm, -1), "amax")[to]
+    # 32-bit values (pixel positions, n < 2^31): M1 GPUs have no 64-bit atomics
+    win = torch.full((n,), -1, dtype=torch.int32, device=Rp.device).scatter_reduce_(0, to, torch.where(sel, frm, -1).to(torch.int32), "amax")[to].long()
     s_ = torch.where(win >= 0, win, to); sy, sx = (s_ // W) % H, s_ % W         # an entry that is not selected rewrites its pixel as it will be
     Rp[b, :, my, mx] = Rp[b, :, sy, sx]; yp[b, my, mx] = yp[b, sy, sx]; xp[b, my, mx] = xp[b, sy, sx]
 
