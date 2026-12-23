@@ -332,7 +332,10 @@ class SSL_Norm(torch.nn.Module):
         # weighting the normloss above high makes things 1 everywhere, not good
         # NL = torch.mean(torch.square(magX/5-(magX>0).float())) + 
         NL = self.MSE(magX, magY)                           # unweighted magnitude error
-        SSL = self.WMSE(cossq, torch.ones_like(cossq), w)   # weighted orientation error
+        # sine squared of the angle, 1 - cos^2 (a squared error of cos^2 would give its square, sin^4).
+        # A flow that points exactly backward costs nothing, on purpose: a boundary drawn one pixel over reverses the
+        # flow in between, so labels may vary by about a pixel. Other loss terms set the direction.
+        SSL = ((1 - cossq) * w).mean()
         # sel = torch.where(bd)
         # SSL = torch.mean((1-cossq[sel]))
         

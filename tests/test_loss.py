@@ -70,3 +70,19 @@ def test_flow_sampler_survives_nan_positions(device):
     if device == "cuda":
         torch.cuda.synchronize()
     assert out.shape == vf.shape and torch.isfinite(out).all()
+
+
+def test_ssl_is_sine_squared_and_blind_to_sign():
+    """SSL is the weighted mean of sin^2 of the angle between flows: 0 along and against the true flow, 1 across it."""
+    import math
+    from omnipose.metrics.loss import SSL_Norm
+    ones = torch.ones(1, 8, 8)
+    true = torch.stack([ones, 0 * ones], 1)
+    w = torch.rand(1, 8, 8)
+    for deg in (0, 30, 45, 90, 135, 180):
+        a = math.radians(deg)
+        pred = (3 * torch.stack([math.cos(a) * ones, math.sin(a) * ones], 1)).requires_grad_()
+        ssl, _ = SSL_Norm()(pred, true, ones, w, ones)
+        assert float(ssl.detach()) == pytest.approx(math.sin(a) ** 2 * float(w.mean()), abs=1e-5)
+        ssl.backward()
+        assert torch.isfinite(pred.grad).all()
