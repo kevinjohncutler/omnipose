@@ -4,7 +4,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gpu_device import DEV, needs_gpu
+from gpu_device import DEV, needs_gpu, needs_noise
 
 pytestmark = needs_gpu
 
@@ -40,6 +40,7 @@ def _run(X, Y, tyx, nchan=1, seed=0, **kw):
     return ag.random_rotate_and_resize_batched(X, Y, scale_range=1.5, tyx=tyx, nchan=nchan, device=DEV, **kw)
 
 
+@needs_noise
 @pytest.mark.parametrize("nchan", [1, 2])
 def test_shapes_dtypes_labels_2d(nchan):
     X, Y = _dataset(2, nchan=nchan)
@@ -56,6 +57,7 @@ def test_shapes_dtypes_labels_2d(nchan):
         assert len(vals) > 1, "blank crop"
 
 
+@needs_noise
 def test_3d():
     X, Y = _dataset(3, nimg=4)
     res = _run(X, Y, (32, 48, 48))
@@ -66,6 +68,7 @@ def test_3d():
         assert vals <= set(np.unique(Y[n]).astype(int)) | {0} and len(vals) > 1
 
 
+@needs_noise
 def test_determinism_and_cache_equivalence():
     X, Y = _dataset(2)
     a = _run(X, Y, (96, 96), seed=3)
@@ -85,6 +88,7 @@ def test_determinism_and_cache_equivalence():
     assert not torch.equal(a.images, c2.images)
 
 
+@needs_noise
 @pytest.mark.parametrize("big_label", [False, True])
 def test_int16_label_cache_is_exact(big_label):
     """Labels are cached as int16, widened to int32 the first time a label exceeds 32767; both give the same crops
@@ -176,6 +180,7 @@ def test_mode_filter_matches_reference(shape):
     assert torch.equal(ag._mode_filter(lbl), _mode_filter_batched(lbl))
 
 
+@needs_noise
 @pytest.mark.parametrize("num_workers", [0, 1])
 def test_train_with_gpu_augment(num_workers, monkeypatch):
     """train(..., gpu_augment=True) runs the batched augmentation in the loop (workers only fetch)."""
