@@ -641,20 +641,25 @@ def test_autocast_default_is_mixed_precision_for_3d_cuda_only(monkeypatch):
 
 def test_train_with_ndtorch_layers():
     """train(ndtorch=True) trains with ndtorch's layers and leaves a plain PyTorch network with the same keys behind."""
-    pytest.importorskip("ndtorch")
+    ndtorch = pytest.importorskip("ndtorch")
     import torch.nn as nn
     from gpu_device import DEV
     if DEV.type == "cpu":
         pytest.skip("needs a GPU")
     model = OmniModel(gpu=True, pretrained_model=False, model_type=None, net_avg=False, use_torch=True, dim=2, nchan=1, nclasses=4, omni=True, logits=True)
     keys = list(model.net.state_dict())
-    seen = []
-    model._epoch_callback = lambda *a, **k: seen.append({type(m).__module__ for m in model.net.modules() if isinstance(m, (nn.Conv2d, nn.BatchNorm2d))})
+    seen, fused = [], []
+    def look(*a, **k):
+        seen.append({type(m).__module__ for m in model.net.modules() if isinstance(m, (nn.Conv2d, nn.BatchNorm2d))})
+        fused.append(sum(type(m).__name__ == "FusedBlock" for m in model.net.modules()))
+    model._epoch_callback = look
     lab = np.zeros((96, 96), np.int32); lab[10:40, 10:30] = 1; lab[50:80, 40:80] = 2
     before = model.net.output[2].weight.detach().cpu().clone() if hasattr(model.net, "output") else None
     model.train([(lab > 0).astype(np.float32)] * 4, [lab] * 4, [None] * 4, channels=None, channel_axis=None, normalize=True, save_path=None, n_epochs=2,
                 batch_size=2, num_workers=0, min_train_masks=0, tyx=(64, 64), ndtorch=True)
     assert seen and all(s == {"ndtorch.layers"} for s in seen)
+    assert all(n > 0 for n in fused) == hasattr(ndtorch, "fuse")
+    assert not any(type(m).__name__ == "FusedBlock" for m in model.net.modules())
     assert {type(m).__module__.split(".")[0] for m in model.net.modules() if isinstance(m, (nn.Conv2d, nn.BatchNorm2d))} == {"torch"}
     assert list(model.net.state_dict()) == keys
     assert before is None or not torch.equal(before, model.net.output[2].weight.detach().cpu())
