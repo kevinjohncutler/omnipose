@@ -1,3 +1,4 @@
+"""UnetND, the N-dimensional U-Net, and its building blocks."""
 
 import numpy as np
 import torch

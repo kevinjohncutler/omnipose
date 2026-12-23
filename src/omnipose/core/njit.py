@@ -1,3 +1,4 @@
+"""Numba helpers for the affinity graph."""
 from .imports import *
 
 

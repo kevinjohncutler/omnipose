@@ -9,7 +9,7 @@ All 2D models originally published in the Cellpose and Omnipose papers use :py:`
     Always specify ``nchan`` and ``nclasses`` when training and evaluating models. 
 
 
-Omnipose used to have a boundary prediction, so :py:`nclasses=3` (flow field, distance field, and boundary field in 2D). The current version of Omnipose no longer needs a boundary prediction, so :py:`nclasses=2` is the default. 
+Omnipose used to have a boundary prediction, so :py:`nclasses=3` (flow field, distance field, and boundary field in 2D). The current version of Omnipose no longer needs a boundary prediction, so new models use :py:`nclasses=2`. This is the default on the command line (:bash:`--nclasses`). In Python, ``OmniModel`` has no default for ``nclasses``, so pass it unless you load a built-in model by name. 
 
 See the table below for named models and their corresponding ``nchan``, ``nclasses``. 
 

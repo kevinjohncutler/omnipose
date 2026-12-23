@@ -1,3 +1,4 @@
+"""The Omnipose training loss and optional flow penalties."""
 import os
 
 import torch
@@ -151,11 +152,23 @@ def bg_flow_corr_penalty(flow, cellmask, eps=1e-6):  # pragma: no cover
 def bg_flow_spectral_penalty(flow_pred, cellmask,
                              fc=0.10,
                              dim=2):  # pragma: no cover
-    """
-    flow_pred : (B, dim, H, W)  predicted flow
-    cellmask  : (B, H,  W)      True on cell pixels
-    fc        : relative cutoff; 0.10 -> remove first 10 % of freq band
-    Returns scalar penalty.
+    """Penalty on low spatial frequencies of the predicted flow in the background (2D).
+
+    Parameters
+    ----------
+    flow_pred : torch.Tensor
+        predicted flow, ``(B, dim, H, W)``
+    cellmask : torch.Tensor
+        ``(B, H, W)`` bool tensor, True on cell pixels
+    fc : float, default 0.10
+        relative cutoff; 0.10 penalizes the first 10% of the frequency band
+    dim : int, default 2
+        not used
+
+    Returns
+    -------
+    penalty : torch.Tensor
+        scalar penalty
     """
 
     bgmask = (~cellmask).float()

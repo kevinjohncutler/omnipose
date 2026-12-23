@@ -210,7 +210,9 @@ def _functions(path):
 
 
 def source(path, name, kinds, constants):
-    """The Metal source of kernel ``name``. ``kinds``: per run-time argument, the C type of an array, or 'int' / 'float' for a
+    """The Metal source of kernel ``name``.
+
+    ``kinds``: per run-time argument, the C type of an array, or 'int' / 'float' for a
     number; ``constants``: the values of its tl.constexpr parameters."""
     functions = _functions(path)
     fn = functions[name]

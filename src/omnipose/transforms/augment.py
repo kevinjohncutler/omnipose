@@ -1,3 +1,4 @@
+"""Per-crop training augmentation: random rotation, scaling, flips, and gamma changes."""
 from __future__ import annotations
 
 import mgen
@@ -192,9 +193,9 @@ def _mode_filter_batched(lbl):
     """``_mode_filter_gpu`` for a batch of label images ``(B, *spatial)``, in one pass.
 
     Same result as filtering each image separately: each pixel votes over its
-    3^ndim neighbourhood (out-of-bounds neighbours do not vote), the most frequent
+    3^ndim neighborhood (out-of-bounds neighbors do not vote), the most frequent
     label wins, ties go to the lowest label, and a background win keeps the
-    original label. Computed from the sorted neighbourhood (run lengths) instead
+    original label. Computed from the sorted neighborhood (run lengths) instead
     of a one-hot convolution, so it needs no ``unique`` and no host sync.
     """
     import itertools
@@ -417,53 +418,60 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., gamma_range=[.75, 2.5], 
                              do_flip=True, rescale_factor=None, inds=None, nchan=1, allow_blank_masks=False,
                              return_meta=False, device=None, stats=None, reach=None, reach_K=3, reach_interp="vote"):
 
-    """ augmentation by random rotation and resizing
+    """Augmentation by random rotation and resizing.
 
-        Graph route: with ``reach`` (one reach-word array per image, ``affinity_warp.build_reach``; 2D), the labels are not
-        warped. ``labels`` in the result is then an ``affinity_warp.GraphSources`` batch instead of a label array.
+    Graph route: with ``reach`` (one reach-word array per image, ``affinity_warp.build_reach``; 2D), the labels are not
+    warped. ``labels`` in the result is then an ``affinity_warp.GraphSources`` batch instead of a label array.
 
-        X and Y are lists or arrays of length nimg, with channels x Lt x Ly x Lx (channels optional, Lt only in 3D)
+    X and Y are lists or arrays of length nimg.
 
-        Parameters
-        ----------
-        X: float, list of ND arrays
-            list of image arrays of size [nchan x Lt x Ly x Lx] or [Lt x Ly x Lx]
-        Y: float, list of ND arrays
-            list of image labels of size [nlabels x Lt x Ly x Lx] or [Lt x Ly x Lx]. The 1st channel
-            of Y is always nearest-neighbor interpolated (assumed to be masks or 0-1 representation).
-            If Y.shape[0]==3, then the labels are assumed to be [distance, T flow, Y flow, X flow].
-        links: list of label links
-            lists of label pairs linking parts of multi-label object together
-            this is how omnipose gets around boudnary artifacts druing image warps
-        scale_range: float (optional, default 1.0)
-            Range of resizing of images for augmentation. Each axis is resized by
-            a beta-distributed factor between 1/scale_range and scale_range with mean 1
-        gamma_range: float, list
-           images are gamma-adjusted im**gamma for gamma in [low,high]
-        tyx: int, tuple
-            size of transformed images to return, e.g. (Ly,Lx) or (Lt,Ly,Lx)
-        do_flip: bool (optional, default True)
-            whether or not to flip images horizontally
-        rescale_factor: float, array or list
-            how much to resize images by before performing augmentations
-        inds: int, list
-            image indices (for debugging)
-        nchan: int
-            number of channels the images have
-        stats: list of dict (optional)
-            per-image constants from ``augment_stats(X[n], Y[n])``, one per image.
-            Pass them (e.g. cached by the dataset) so whole-image reductions are
-            not repeated for every crop; computed on the fly when omitted.
+    Parameters
+    ----------
+    X : list of ND arrays, float
+        list of image arrays of size [nchan x Ly x Lx] or [nchan x Lt x Ly x Lx]
+    Y : list of ND arrays, optional
+        list of label arrays of size [Ly x Lx] or [Lt x Ly x Lx], always nearest-neighbor interpolated.
+    scale_range : float, default 1.
+        Range of resizing of images for augmentation. Each axis is resized by
+        a beta-distributed factor between 1/scale_range and scale_range with mean 1
+    gamma_range : list of float, default [.75, 2.5]
+        images are gamma-adjusted im**gamma for gamma in [low,high]
+    tyx : tuple of int, default (224, 224)
+        size of transformed images to return, e.g. (Ly,Lx) or (Lt,Ly,Lx)
+    do_flip : bool, default True
+        whether or not to flip images at random
+    rescale_factor : float, array, or list, optional
+        how much to resize images by before performing augmentations
+    inds : list of int, optional
+        image indices (for debugging)
+    nchan : int, default 1
+        number of channels the images have
+    allow_blank_masks : bool, default False
+        if False, a crop whose labels are all one value is drawn again
+    return_meta : bool, default False
+        also return the parameters drawn for each image
+    device : torch.device, optional
+        run the augmentation on this device and return tensors; NumPy arrays on the CPU when None
+    stats : list of dict, optional
+        per-image constants from ``augment_stats(X[n], Y[n])``, one per image.
+        Pass them (e.g. cached by the dataset) so whole-image reductions are
+        not repeated for every crop; computed on the fly when omitted.
+    reach : list of ND arrays, optional
+        graph route: one ``affinity_warp.build_reach`` array per image
+    reach_K : int, default 3
+        graph route: the reach window that ``reach`` was made with
+    reach_interp : str, default "vote"
+        graph route: how the graph is resampled, ``"vote"`` or ``"nearest"``
 
-        Returns
-        -------
-        imgi: float, ND array
-            transformed images in array [nimg x nchan x xy[0] x xy[1]]
-        lbl: float, ND array
-            transformed labels in array [nimg x nchan x xy[0] x xy[1]]
-        scale: float, 1D array
-            scalar(s) by which each image was resized
+    Returns
+    -------
+    result : Result
+        Named result that also unpacks as four values:
 
+        - ``images``: the transformed images, [nimg x nchan x tyx]
+        - ``labels``: the transformed labels, [nimg x tyx] (graph route: an ``affinity_warp.GraphSources`` batch)
+        - ``scale``: float, the mean factor by which the images were resized
+        - ``meta``: None, or with return_meta=True a list with one entry per image
     """
     dist_bg = 5
     dim = len(tyx)
@@ -615,9 +623,9 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., gamma_range=[.75, 2.5], 
 def random_crop_warp(img, Y, tyx, v1, v2, nchan, rescale_factor, scale_range, gamma_range, do_flip, ind,
                      do_labels=True, depth=0, augment=True, allow_blank_masks=False, return_meta=False,
                      device=None, _defer_batch_aug=False, stats=None, _check_blank=True, reach=None, reach_K=3, reach_interp="vote"):
-    """
-    Sub-function of `random_rotate_and_resize()` that recursively crops until a minimum number of
-    cell pixels are found, then applies augmentations.
+    """Sub-function of `random_rotate_and_resize()` for one image.
+
+    Crops again until the crop is not blank, then applies augmentations.
 
     Graph route: with ``reach`` (this image's reach words, ``affinity_warp.build_reach``) the labels are not warped. The crop's
     graph sources ``(Rp, yp, xp)`` are returned in the label slot, read with the same grid, padding mode, and flips.

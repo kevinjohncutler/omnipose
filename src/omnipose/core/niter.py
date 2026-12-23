@@ -1,17 +1,17 @@
+"""Number of iterations for the distance field solver."""
 from .imports import *
 
 def get_niter(dists):
-    """
-    Get number of iterations.
+    """Get number of iterations.
 
     Parameters
-    --------------
-    dists: ND array, float
+    ----------
+    dists : ND array, float
         array of (nonnegative) distance field values
 
     Returns
-    --------------
-    niter: int
+    -------
+    niter : int
         number of iterations empirically found to be the lower bound for convergence
         of the distance field relaxation method
     """

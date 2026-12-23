@@ -1,14 +1,12 @@
-"""ocdkit.viewer plugin for Omnipose / omnipose.
+"""ocdkit.viewer plugin for Omnipose.
 
 Wraps the in-package :class:`omnipose.gui._segmenter.Segmenter` and
 exposes it through the generic :class:`ocdkit.viewer.SegmentationPlugin`
 contract. Discovered via the ``ocdkit.plugins`` entry point in
-``omnipose/setup.py``::
+``pyproject.toml``::
 
-    entry_points={
-        ...
-        "ocdkit.plugins": ["omnipose = omnipose.gui:plugin"],
-    }
+    [project.entry-points."ocdkit.plugins"]
+    omnipose = "omnipose.gui:plugin"
 
 A user with both ``omnipose`` and ``ocdkit`` installed can launch the
 viewer with ``python -m ocdkit.viewer serve`` and the Omnipose pane appears

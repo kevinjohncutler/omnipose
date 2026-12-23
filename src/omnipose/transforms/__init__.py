@@ -1,5 +1,4 @@
-"""ND image transforms: tiling, augmentation, axis manipulation, and
-shape/normalization helpers — Layer 1."""
+"""ND image transforms: tiling, augmentation, axis handling, and shape and normalization helpers (Layer 1)."""
 
 from ..pkg import enable_submodules
 

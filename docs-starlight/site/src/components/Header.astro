@@ -70,6 +70,12 @@ import ThemeSelect from 'virtual:starlight/components/ThemeSelect';
 			width: 18rem; border: 1px solid var(--sl-color-hairline); border-radius: 999px; padding-inline: 1rem; }
 		:root:not([data-has-sidebar]) .kh-toggle { position: static; }
 	}
+	/* touch: 44 px targets around the same small icons */
+	@media (pointer: coarse) {
+		.kh-search button[data-open-modal], .kh-toggle button { position: relative; }
+		.kh-search button[data-open-modal]::after, .kh-toggle button::after { content: ''; position: absolute; inset: 50% auto auto 50%;
+			min-width: 100%; width: 2.75rem; height: 2.75rem; transform: translate(-50%, -50%); }
+	}
 	/* the theme toggle lives in the header; drop the second copy Starlight puts in the phone menu's footer */
 	.sidebar-content theme-toggle { display: none; }
 	/* a page with a hidden title should not leave an empty title band */

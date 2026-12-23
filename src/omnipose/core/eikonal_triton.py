@@ -32,7 +32,9 @@ from . import metal_kernels
 
 @functools.cache
 def available() -> bool:
-    """Whether Triton is installed with the features these kernels use. ``triton.language.extra.libdevice``
+    """Whether Triton is installed with the features these kernels use.
+
+    ``triton.language.extra.libdevice``
     (and ``enable_fp_fusion``) arrived in Triton 3.0; torch 2.2 and 2.3 ship Triton 2.x, which gets the torch
     path instead of an ImportError at the first launch."""
     try:
@@ -45,7 +47,9 @@ def available() -> bool:
 
 
 def supported(T, affinity, seam_ends, seam_starts) -> bool:
-    """Whether step() applies: CUDA or MPS float32, 2 or 3 spatial dims, seams that are the regular tile seams of
+    """Whether step() applies.
+
+    It needs CUDA or MPS float32, 2 or 3 spatial dims, and seams that are the regular tile seams of
     concatenate_labels (every L rows along the first axis)."""
     nd = T.dim()
     if not (T.dtype == torch.float32 and nd in (2, 3) and affinity.shape[0] == 3 ** nd):
@@ -498,7 +502,9 @@ def step(T: torch.Tensor, bits: torch.Tensor, seam_ends=(), seam_starts=(), out=
 
 
 def first_step(T: torch.Tensor, affinity: torch.Tensor, seam_ends=(), seam_starts=(), block=256):
-    """The t = 0 step of fields._iterate_grid, from the bool affinity: one eikonal update (not masked by the
+    """The t = 0 step of fields._iterate_grid, from the bool affinity.
+
+    One eikonal update (not masked by the
     foreground), then the mean over connected neighbors times the foreground. Returns (T, packed affinity);
     the packed affinity is pack_affinity(affinity), for step()."""
     L = _seam_period(T.shape[0], seam_ends, seam_starts)

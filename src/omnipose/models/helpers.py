@@ -1,3 +1,4 @@
+"""Model file lookup: built-in model names, downloads, and paths."""
 import os
 import pathlib
 

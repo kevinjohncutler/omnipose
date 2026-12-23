@@ -6,16 +6,16 @@
    :start-after: .. _intro_start:
    :end-before: .. _intro_stop:
 
+Here we provide documentation for Omnipose 2. Please note this documentation is actively in development.
+For support, submit an `issue`_ on the Omnipose repo. For more on the workings of Omnipose, check out our
+`twitter`_ thread and read the `paper`_.
+
 .. _project-structure:
 
 Project structure
 -----------------
 
 See :doc:`api/index` for the module layout and entry points.
-
-Here we provide documentation for Omnipose 2. Please note this documentation is actively in development.
-For support, submit an `issue`_ on the Omnipose repo. For more on the workings of Omnipose, check out our
-`twitter`_ thread and read the `paper`_.
 
 | 
 
@@ -75,9 +75,3 @@ For support, submit an `issue`_ on the Omnipose repo. For more on the workings o
                     diameter
                     gamma
                     logo
-
-.. toctree::
-    :hidden:
-
-    timelapses
-    train_via_notebook

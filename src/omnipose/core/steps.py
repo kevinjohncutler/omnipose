@@ -1,3 +1,4 @@
+"""Euler integration of pixels along the flow field."""
 from .imports import *
 
 from ocdkit.utils.gpu import supports_grid3d
@@ -165,15 +166,29 @@ def follow_flows_batch(dP, niter, omni=True, suppress=False, interp=True, dist=N
     Tracks every pixel in the image simultaneously across the batch, or only the pixels in mask.
     dP should already be scaled (e.g. divided by 5).
 
-    Args:
-        dP:    ``(B, D, *spatial)`` float tensor on device.
-        niter: int, integration steps.
-        dist:  ``(B, *spatial)`` predicted distance to the cell edge (needed for min_depth).
-        min_depth: float, see steps_batch.
-        mask:  ``(B, *spatial)`` bool; pixels outside it keep their own coordinates.
+    Parameters
+    ----------
+    dP : torch.Tensor
+        ``(B, D, *spatial)`` float tensor on device.
+    niter : int
+        integration steps.
+    omni : bool, default True
+        allow the Omnipose damping that ``suppress`` turns on.
+    suppress : bool, default False
+        average each step with the one before it and shrink the steps over time, so that pixels settle.
+    interp : bool, default True
+        interpolate the flow between pixels; ignored with suppress, which reads the nearest pixel.
+    dist : torch.Tensor, optional
+        ``(B, *spatial)`` predicted distance to the cell edge (needed for min_depth).
+    min_depth : float, default 0
+        see steps_batch.
+    mask : torch.Tensor, optional
+        ``(B, *spatial)`` bool; pixels outside it keep their own coordinates.
 
-    Returns:
-        p: ``(B, D, *spatial)`` float tensor on device, final pixel positions.
+    Returns
+    -------
+    p : torch.Tensor
+        ``(B, D, *spatial)`` float tensor on device, final pixel positions.
     """
     B, D, *spatial = dP.shape
     grid = torch.meshgrid([torch.arange(s, device=dP.device, dtype=torch.float32) for s in spatial], indexing='ij')

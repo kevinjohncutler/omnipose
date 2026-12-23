@@ -6,7 +6,8 @@ generated from `docs/` (reStructuredText and notebooks) and the docstrings in `s
 
 ## Build
 
-Requires Node.js 18 or later, and a Python environment where Omnipose and its dependencies import.
+Requires Node.js 18 or later, [pandoc](https://pandoc.org/), [uv](https://docs.astral.sh/uv/) (or
+`griffe` installed for the default Python), and a Python environment where Omnipose and its dependencies import.
 
 ```bash
 cd docs-starlight
@@ -22,6 +23,12 @@ cd site && npx astro preview        # then open the address it prints
 4. `tools/convert.py`: converts the reStructuredText pages and notebooks (with their saved outputs) to Markdown.
 5. The real `astro build`, with link validation.
 6. `tools/linkcheck.py`: checks every internal link, anchor, and image in `dist/`.
+
+Both builds read the docstrings through `tools/griffe_omnipose.py`, which shows untyped Returns sentences as
+text, marks flags and quoted values as code, and leaves out undocumented instance attributes and loggers.
+
+A code block without a language gets one from its contents: shell command, Python, or plain text. To take a
+page off the site, move it from `PAGES` to `MOVED` in `tools/convert.py`; its old address then redirects.
 
 Notebook pages show the outputs saved in the notebooks, so re-run a notebook before building to update its page.
 

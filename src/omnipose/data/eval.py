@@ -1,3 +1,4 @@
+"""Evaluation dataset with batching by image shape."""
 from __future__ import annotations
 from collections import defaultdict
 

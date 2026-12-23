@@ -1,3 +1,4 @@
+"""Operations on flow and distance fields: divergence, normalization, and the grid eikonal solver."""
 from __future__ import annotations
 from .imports import *
 
@@ -61,18 +62,29 @@ def roll_and_clamp(x: torch.Tensor,
 
     ``seam_ends`` / ``seam_starts`` extend this clamping to the internal
     stitching seams produced by ``concatenate_labels``.  The CPU
-    ``get_neighbors`` implementation clips neighbours that cross a seam back
+    ``get_neighbors`` implementation clips neighbors that cross a seam back
     to the seam pixel itself (``is_edge = True``); these arguments replicate
-    that behaviour on the GPU.
+    that behavior on the GPU.
 
-    Args:
-        x:           tensor to roll.  Spatial dims start at ``dim_offset``.
-        step:        per-spatial-dimension shift amounts.
-        dim_offset:  leading non-spatial dims (0 for scalar, 1 for vector).
-        seam_ends:   rows in spatial-dim 0 that are the *last* row of a tile
-                     (clamp when step[0] > 0, i.e. stepping across the seam).
-        seam_starts: rows in spatial-dim 0 that are the *first* row of the
-                     next tile (clamp when step[0] < 0).
+    Parameters
+    ----------
+    x : torch.Tensor
+        tensor to roll. Spatial dims start at ``dim_offset``.
+    step : tuple of int
+        per-spatial-dimension shift amounts.
+    dim_offset : int, default 0
+        leading non-spatial dims (0 for scalar, 1 for vector).
+    seam_ends : sequence of int, default ()
+        rows in spatial-dim 0 that are the *last* row of a tile
+        (clamp when step[0] > 0, i.e. stepping across the seam).
+    seam_starts : sequence of int, default ()
+        rows in spatial-dim 0 that are the *first* row of the
+        next tile (clamp when step[0] < 0).
+
+    Returns
+    -------
+    rolled : torch.Tensor
+        tensor with the shape of ``x``
     """
     out = x
     for d, s in enumerate(step):
@@ -156,7 +168,7 @@ def _make_seam_mask(nsteps: int,
     would trigger Metal Internal Errors).
 
     Args:
-        nsteps:      number of neighbour steps.
+        nsteps:      number of neighbor steps.
         spatial:     spatial shape tuple, e.g. (H, W).
         steps_list:  list of step tuples, length nsteps.
         seam_ends:   row indices that are the *last* row of a tile.
@@ -337,7 +349,7 @@ def _iterate_grid(T: torch.Tensor,
     use_triton = (os.environ.get("OMNI_EIKONAL_TRITON", "1") != "0"
                   and eikonal_triton.supported(T, affinity, seam_ends, seam_starts))
 
-    # ── t = 0: one Eikonal step then smooth with neighbour mean ─────────────
+    # ── t = 0: one Eikonal step then smooth with neighbor mean ─────────────
     # Done outside the main loop so the loop body has no Python conditionals
     # and torch.compile can fuse the entire iteration into a single kernel.
     # Triton: two kernels (the eikonal update, which also packs the affinity bits, then the neighbor mean)
@@ -447,7 +459,7 @@ def _gradient_grid(T: torch.Tensor,
         seam_mask = _make_seam_mask(len(steps_list), spatial, steps_list,
                                     seam_ends, seam_starts, T.device)
 
-    # Vectorized neighbour gather for T: one F.pad + slice-stack.
+    # Vectorized neighbor gather for T: one F.pad + slice-stack.
     rolled_T = _pad_and_stack_neighbors(T, steps_list)
     if seam_mask is not None:
         rolled_T = torch.where(seam_mask, T.unsqueeze(0), rolled_T)
@@ -473,7 +485,7 @@ def _gradient_grid(T: torch.Tensor,
 
     mu = finite_differences.mean(dim=0)              # (ndim, *spatial)
 
-    # Coherence weighting: favour neighbour flows aligned with local flow.
+    # Coherence weighting: favor neighbor flows aligned with local flow.
     rolled_mu = _pad_and_stack_neighbors(mu, steps_list)
     if seam_mask is not None:
         # seam_mask is (nsteps, *spatial); unsqueeze(1) broadcasts over ndim.
@@ -580,21 +592,21 @@ def step_factor(t, dim=2):
 
 
 def div_rescale(dP, mask, p=1):
-    """
-    Normalize the flow magnitude to rescaled 0-1 divergence.
+    """Normalize the flow magnitude to rescaled 0-1 divergence.
 
     Parameters
-    -------------
-    dP: float, ND array
+    ----------
+    dP : ND array, float
         flow field
-    mask: int, ND array
+    mask : ND array, int
         label matrix
+    p : float, default 1
+        exponent applied to the rescaled divergence; 0 only normalizes the flow
 
     Returns
-    -------------
-    dP: float, ND array
+    -------
+    dP : ND array, float
         rescaled flow field
-
     """
     dP = dP.copy()
     dP *= mask
@@ -606,7 +618,7 @@ def div_rescale(dP, mask, p=1):
 
 
 def div_rescale_torch(dP, mask):
-    """div_rescale(dP, mask) for torch tensors on any device: dP (D, *spatial), mask (*spatial)."""
+    """``div_rescale(dP, mask)`` for torch tensors on any device: dP ``(D, *spatial)``, mask ``(*spatial)``."""
     dP = dP * mask
     mag = dP.square().sum(dim=0).sqrt()
     dP = dP / torch.where(mag > 0, mag, 1.0)

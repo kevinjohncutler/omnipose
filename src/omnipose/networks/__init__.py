@@ -1,4 +1,4 @@
-"""omnipose.networks — UnetND and device/precision helpers."""
+"""Networks: UnetND, the symmetry-equivariant EquivariantUnetND, and device and precision helpers."""
 
 from ..pkg import enable_submodules
 

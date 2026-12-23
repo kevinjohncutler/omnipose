@@ -1,26 +1,27 @@
 """Analyze training runs across a directory of ``*_run.json`` sidecars.
 
 Usage:
+
     # List all runs under a directory, sorted by final loss
-    omnipose sweep-report /path/to/models
+    omnipose-sweep-report /path/to/models
 
     # Filter by sweep/tag
-    omnipose sweep-report /path --sweep lr_sweep_v2
-    omnipose sweep-report /path --tag bact_fluor
+    omnipose-sweep-report /path --sweep lr_sweep_v2
+    omnipose-sweep-report /path --tag bact_fluor
 
     # Filter by arbitrary run.json field (nested via dots)
-    omnipose sweep-report /path \\
+    omnipose-sweep-report /path \\
         --filter status=completed \\
         --filter hyperparameters.omni=true
 
     # Group by a hyperparameter and show aggregate stats
-    omnipose sweep-report /path --group-by hyperparameters.learning_rate
+    omnipose-sweep-report /path --group-by hyperparameters.learning_rate
 
     # Top-N by a specific metric
-    omnipose sweep-report /path --metric summary.min_loss_raw --top 5
+    omnipose-sweep-report /path --metric summary.min_loss_raw --top 5
 
     # JSON output (machine-readable)
-    omnipose sweep-report /path --format json
+    omnipose-sweep-report /path --format json
 """
 
 from __future__ import annotations
@@ -272,6 +273,7 @@ def _format_table(rows):
 # ---------------------------------------------------------------------------
 
 def main():
+    """Entry point of ``omnipose-sweep-report``: filter, group, and print training runs."""
     p = argparse.ArgumentParser(description='Analyze training runs by hyperparameter')
     p.add_argument('path', help='Directory containing *_run.json files (recursively scanned)')
     p.add_argument('--sweep', help='Only include runs with this sweep name')

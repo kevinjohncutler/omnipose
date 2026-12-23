@@ -22,6 +22,7 @@
         d.className = 'omnipose-path-dot';
         d.textContent = '.';
         frag.appendChild(d);
+        frag.appendChild(document.createElement('wbr'));  // long paths wrap after a dot
       }
     });
     node.textContent = '';
@@ -43,8 +44,30 @@
     lab.textContent = ''; lab.appendChild(a);
   });
 
+  // a page opened from search or a link: bring its sidebar entry into view
+  const pane = document.querySelector('.sidebar-pane');
+  const current = pane && pane.querySelector('a[aria-current="page"]');
+  if (current && current.offsetParent) {
+    const r = current.getBoundingClientRect(), p = pane.getBoundingClientRect();
+    const covered = document.querySelector('.kh-brand')?.getBoundingClientRect().bottom || 0;
+    if (r.bottom > p.bottom || r.top < covered) pane.scrollTop += r.top - (p.top + p.bottom) / 2;
+  }
+
+  // --- a close button for both zoom views (the one below and the one inside interactive figures) ---
+  const closeButton = (onClose) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'omni-zoom-close'; b.setAttribute('aria-label', 'Close');
+    b.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+    ['pointerdown', 'pointerup', 'dblclick'].forEach((t) => b.addEventListener(t, (e) => e.stopPropagation()));
+    b.addEventListener('click', (e) => { e.stopPropagation(); onClose(); });
+    return b;
+  };
+  document.querySelectorAll('.ocd-zoom-overlay').forEach((o) => {
+    o.appendChild(closeButton(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))));
+  });
+
   // --- lightbox (custom.js): blurred backdrop; scroll or pinch zooms at the cursor; drag pans; pixels stay
-  // sharp above 1x; h resets; Esc, double-click, or a click on the backdrop closes ---
+  // sharp above 1x; h resets; Esc, double-click, a click on the backdrop, or the button closes ---
   const SCROLL_RATE = 0.002;  // wheel / two-finger scroll: about 1.22x per 100 px of scroll
   const PINCH_RATE = 0.01;    // trackpad pinch arrives as ctrl+wheel with ~10x smaller deltas; this tracks the fingers
   const MIN = 1, MAX = 40;
@@ -74,6 +97,7 @@
       else if (e.key === 'h') { scale = 1; x = 0; y = 0; apply(); }
     };
     document.addEventListener('keydown', onKey);
+    box.appendChild(closeButton(close));
 
     // mouse wheel, trackpad scroll, and trackpad pinch (Chrome, Firefox, Edge send pinch as ctrl+wheel)
     let gesturing = false;

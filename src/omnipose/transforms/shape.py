@@ -1,3 +1,4 @@
+"""Channel handling, axis order, and normalization of input images."""
 from __future__ import annotations
 
 import warnings

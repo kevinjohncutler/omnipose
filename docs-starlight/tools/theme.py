@@ -99,13 +99,19 @@ css = f"""/* Generated from Omnipose docs/conf.py + _static/custom.css. */
 
 /* headings and tables (custom.css) */
 .sl-markdown-content table th {{ font-weight: normal; }}
-.sl-markdown-content table:not(.pyd-summary-table) td:not(:first-child) {{ text-align: center; }}
+.sl-markdown-content table:not(.pyd-summary-table, .pyd-params) td:not(:first-child) {{ text-align: center; }}
 
 /* API: Furo-sized member headings, pink names */
 .pyd-member > .pyd-heading {{ font-size: var(--sl-text-xl); }}
 
 .sl-markdown-content code {{ white-space: nowrap; }}
 .sl-markdown-content pre code {{ white-space: pre; }}
+/* phones: short code stays in one piece, code wider than the column wraps inside itself */
+@media (max-width: 50rem) {{
+	.sl-markdown-content :not(pre) > code {{ display: inline-block; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }}
+	.sl-markdown-content table:not([class]) :not(pre) > code {{ white-space: nowrap; }}
+	.sl-markdown-content .pyd-summary-table th {{ min-width: 8rem; }}
+}}
 
 /* admonitions, Furo style: secondary background, 3 px accent rule, a title band tinted with the accent,
    13 px text */
@@ -131,6 +137,12 @@ css = f"""/* Generated from Omnipose docs/conf.py + _static/custom.css. */
 /* notebook outputs: no background, no copy button (custom.css: div.cell_output .copybtn) */
 .expressive-code:has(pre[data-language='text']) .copy {{ display: none; }}
 .nb-img {{ display: block; margin: 0.75rem auto; max-width: 100%; }}
+
+.nb-log pre {{ margin: 0; font-family: Menlo, 'DejaVu Sans Mono', Consolas, 'Courier New', monospace; line-height: normal;
+	white-space: pre-wrap; overflow-wrap: anywhere; }}
+/* a run of small figures from one cell */
+.nb-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr)); gap: 0.75rem; }}
+.sl-markdown-content .nb-grid > * {{ margin: 0; min-width: 0; }}
 
 /* jump-to-anchor fade (custom.css :target) */
 :target {{ animation: omni-fadeout 3s forwards; }}
@@ -168,6 +180,8 @@ css = f"""/* Generated from Omnipose docs/conf.py + _static/custom.css. */
 .omni-lightbox img {{ max-width: 100%; max-height: 100%; transform-origin: 0 0; cursor: grab; touch-action: none; user-select: none; }}
 .omni-lightbox img:active {{ cursor: grabbing; }}
 .sl-markdown-content img {{ cursor: zoom-in; }}
+.omni-zoom-close {{ position: absolute; top: max(0.75rem, env(safe-area-inset-top)); right: 0.75rem; z-index: 2; width: 2.75rem; height: 2.75rem;
+	display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: rgba(40, 40, 40, 0.8); color: #ffffff; cursor: pointer; }}
 """
 open(f"{SITE}/src/styles/omnipose.css", "w").write(css)
 

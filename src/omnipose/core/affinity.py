@@ -1,3 +1,4 @@
+"""Affinity graphs: pixel links from labels, boundaries from links, and masks from links."""
 from __future__ import annotations
 from .imports import *
 
@@ -68,7 +69,7 @@ def _compute_affinity_gpu_torch(clabels: torch.Tensor, steps: np.ndarray,
 
     Boundary semantics (matching the CPU get_neighbors clamp):
 
-    - At true grid boundaries the neighbour coordinate is clamped to the
+    - At true grid boundaries the neighbor coordinate is clamped to the
       boundary pixel itself, so ``clabels == rolled_clabels`` is True for
       foreground, giving affinity True (identical to CPU ``is_edge`` / Neumann BC).
     - At stitching seams (rows seam_ends / seam_starts) the same clamping is
@@ -79,7 +80,7 @@ def _compute_affinity_gpu_torch(clabels: torch.Tensor, steps: np.ndarray,
 
     Args:
         clabels:     ``(*spatial)`` int tensor on the target device (0 = background).
-        steps:       ``(nsteps, dim)`` NumPy array of neighbour offsets.
+        steps:       ``(nsteps, dim)`` NumPy array of neighbor offsets.
         seam_ends:   row indices (spatial dim 0) that are the last row of a
                      tile — clamp when ``step[0] > 0``.
         seam_starts: row indices that are the first row of the next tile —
@@ -95,7 +96,7 @@ def _compute_affinity_gpu_torch(clabels: torch.Tensor, steps: np.ndarray,
     foreground = clabels > 0
     device = clabels.device
 
-    # Vectorized: extract all nsteps neighbour label maps at once.
+    # Vectorized: extract all nsteps neighbor label maps at once.
     steps_list = [list(s) for s in steps]
     rolled_cl = _pad_and_stack_neighbors(
         clabels.float(), steps_list,
@@ -145,12 +146,17 @@ def affinity_to_boundary_gpu(affinity: torch.Tensor,
     A pixel is a boundary pixel if it has at least one active connection and
     fewer than ``nsteps - 1`` active connections (not fully internal).
 
-    Args:
-        affinity:   ``(nsteps, *spatial)`` bool tensor.
-        foreground: ``(*spatial)`` bool tensor, True where clabels > 0.
+    Parameters
+    ----------
+    affinity : torch.Tensor
+        ``(nsteps, *spatial)`` bool tensor.
+    foreground : torch.Tensor
+        ``(*spatial)`` bool tensor, True where clabels > 0.
 
-    Returns:
-        boundary: ``(*spatial)`` bool tensor on same device.
+    Returns
+    -------
+    boundary : torch.Tensor
+        ``(*spatial)`` bool tensor on the same device.
     """
     from . import affinity_triton as AT
     if os.environ.get("OMNI_AFFINITY_FAST", "1") != "0" and AT.boundary_supported(affinity, foreground):
@@ -165,27 +171,27 @@ def affinity_to_boundary_gpu(affinity: torch.Tensor,
 
 def affinity_to_boundary(masks,affinity_graph,coords, dim=None):
     """Convert affinity graph to boundary map.
-    
-    Internal hypervoxels are those that are fully connected to all their 3^D-1 neighbors, 
-    where D is the dimension. Boundary hypervoxels are those that are connected to fewer 
+
+    Internal hypervoxels are those that are fully connected to all their 3^D-1 neighbors,
+    where D is the dimension. Boundary hypervoxels are those that are connected to fewer
     than this number and at least 1 other hypervoxel. Correct boundaries should have >=D connections,
-    but the lower bound here is set to 1. 
-    
-    Parameters:
-    -----------
-    masks: ND array, int or binary 
+    but the lower bound here is set to 1.
+
+    Parameters
+    ----------
+    masks : ND array, int or bool
         label matrix or binary foreground mask
-    
-    affinity_graph: ND array, bool
-        hypervoxel affinity array, <3^D> by <number of foreground hypervoxels>
-    
-    coords: tuple or ND array
-        coordinates of foreground hypervoxels, <dim>x<npix>
-    
-    Returns:
-    --------
-    
-    boundary
+    affinity_graph : ND array, bool
+        hypervoxel affinity array, ``(3^D, number of foreground hypervoxels)`` or ``(3^D, *masks.shape)``
+    coords : tuple or ND array
+        coordinates of foreground hypervoxels, ``(D, number of foreground hypervoxels)``
+    dim : int, optional
+        number of spatial dimensions, ``masks.ndim`` if None
+
+    Returns
+    -------
+    boundary : ND array
+        boundary map with the shape of ``masks``
     """
     if dim is None:
         dim = masks.ndim       
@@ -203,8 +209,7 @@ def affinity_to_boundary(masks,affinity_graph,coords, dim=None):
     
 
 def spatial_affinity(affinity_graph, coords, shape):
-    """
-    Convert affinity graph in (S,N) format to (S,*DIMS) format. 
+    """Convert affinity graph in ``(S, N)`` format to ``(S, *DIMS)`` format.
     """
     nsteps,npix = affinity_graph.shape
     affinity = np.zeros((nsteps,)+shape)
@@ -215,27 +220,29 @@ def spatial_affinity(affinity_graph, coords, shape):
 def given_affinity_to_grid(affinity_graph, foreground, steps, coords=None, pad=0):
     """Bring an affinity graph supplied by a caller into the layout that ``_get_affinity_torch`` returns.
 
+    Links from or to the background, and links of a pixel to itself, are removed. The input is not changed.
+
     Parameters
     ----------
-    affinity_graph: array or tensor
-        <3^D> links of each pixel, as one of
+    affinity_graph : array or tensor
+        the 3^D links of each pixel, as one of
 
-        - <3^D> x <number of foreground pixels>, in the order of ``coords`` if given, else in row-major
+        - ``(3^D, number of foreground pixels)``, in the order of ``coords`` if given, else in row-major
           order (the order of ``np.nonzero``)
-        - <3^D> x <image shape>, or <3^D> x <padded image shape>
-    foreground: ND array, bool
+        - ``(3^D, *image shape)`` or ``(3^D, *padded image shape)``
+    foreground : ND array, bool
         cell pixels of the padded image
-    steps: 2D array, int
+    steps : 2D array, int
         the 3^D neighbor steps, in the order of ``affinity_graph``
-    coords: tuple or 2D array, int (optional)
-        image coordinates of the foreground pixels, <D> x <number of foreground pixels>
-    pad: int
+    coords : tuple or 2D array, int, optional
+        image coordinates of the foreground pixels, ``(D, number of foreground pixels)``
+    pad : int, default 0
         width of the padding around the image
 
     Returns
     -------
-    <3^D> x <padded image shape> bool array. Links from or to the background, and links of a pixel to itself,
-    are removed. The input is not changed.
+    graph : ND array, bool
+        the links as ``(3^D, *padded image shape)``
     """
     if isinstance(affinity_graph, torch.Tensor):
         affinity_graph = affinity_graph.detach().cpu().numpy()
@@ -497,9 +504,12 @@ def affinity_to_masks(affinity_graph,neigh_inds,iscell, coords,
 
 
 def get_neighbors_torch(coords, steps, shape, pad=0):
-    """utils.get_neighbors on the device, integer-exact: (dim, nsteps, npix) neighbor coordinates of the
-    foreground pixels `coords` (dim, npix), clamped like the CPU version (a step that would leave the
-    unpadded grid through its edge row stays on the pixel)."""
+    """Neighbor coordinates of the foreground pixels, computed on the device.
+
+    Integer-exact version of utils.get_neighbors: returns the ``(dim, nsteps, npix)`` neighbor coordinates of
+    ``coords`` ``(dim, npix)``, clamped like the CPU version (a step that would leave the unpadded grid through
+    its edge row stays on the pixel).
+    """
     st = torch.as_tensor(np.asarray(steps), dtype=torch.long, device=coords.device)   # (nsteps, dim)
     out = []
     for d, size in enumerate(shape):
@@ -558,8 +568,8 @@ def affinity_to_masks_torch(affinity_graph, neigh_inds, coords, shape):
 
 
 def boundary_to_affinity(masks,boundaries):  # pragma: no cover
-    """
-    This function converts boundary+interior labels to an affinity graph. 
+    """Convert boundary+interior labels to an affinity graph.
+
     Boundaries are taken to have label 1,2,...,N and interior pixels have
     some value M>N. This format is the best way I have found to annotate 
     self-contact cells. 
