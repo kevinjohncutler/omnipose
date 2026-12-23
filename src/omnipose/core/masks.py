@@ -9,6 +9,7 @@ from .affinity import (
     affinity_to_masks,
     affinity_to_masks_torch,
     get_neighbors_torch,
+    join_floating_cuts,
 )
 from .diam import diameters, dist_to_diam
 from .fields import div_rescale, div_rescale_torch
@@ -237,6 +238,17 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                     affinity_graph = affinity_graph_gpu.cpu().numpy()[(Ellipsis,) + tuple(coords)]
                 else:
                     affinity_graph = affinity_graph_gpu.cpu().numpy()
+
+            # A boundary piece that floats inside one cell is a flow mistake, not a contact: join it again
+            joined = join_floating_cuts(iscell_pad, affinity_graph, labels, coords, steps)
+            if len(joined):
+                others = np.any(steps, axis=1)      # every neighbor, not the pixel itself
+                affinity_graph = affinity_graph.copy()                # may be the caller's own array
+                affinity_graph[np.ix_(others, joined)] = True
+                bounds[tuple(coords[:, joined])] = 0
+                if _graph_gpu:
+                    affinity_t[:, torch.as_tensor(joined, device=affinity_t.device)] = torch.as_tensor(
+                        others[:, None], device=affinity_t.device).to(affinity_t.dtype)
 
             # Set remaining variables for post-processing
             p = p_torch.cpu().numpy()
