@@ -81,7 +81,8 @@ it:
 
    pip install matplotlib --upgrade
 
-If you receive the error: ``ImportError: _arpack DLL load failed``, then try uninstalling and reinstalling scipy
+If you receive the error: ``ImportError: _arpack DLL load failed``, then try uninstalling and reinstalling scipy:
+
 ::
 
    pip uninstall scipy

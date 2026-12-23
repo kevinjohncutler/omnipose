@@ -180,7 +180,7 @@ class train_set(torch.utils.data.Dataset):
             yield self[index]
 
     def collate_fn(self, worker_data):
-        """Pass through the single batch produced by __getitems__."""
+        """Pass through the single batch produced by ``__getitems__``."""
         return worker_data[0]
 
     def worker_init_fn(self, worker_id):
