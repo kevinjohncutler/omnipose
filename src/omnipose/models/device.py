@@ -1,3 +1,4 @@
+"""Device selection for models."""
 from __future__ import annotations
 
 from ocdkit.utils.gpu import to_device, from_device

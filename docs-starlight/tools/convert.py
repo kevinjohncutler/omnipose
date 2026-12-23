@@ -9,6 +9,7 @@ exists for resolving :mod:/:func: references.
 import base64, json, os, re, shutil, subprocess, sys
 
 DOCS, SITE = sys.argv[1], sys.argv[2]
+HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(SITE, "src/content/docs")
 PUB = os.path.join(SITE, "public")
 
@@ -21,8 +22,9 @@ PAGES = [
     ("command", "Examples"),
     ("cli", "Project"),
     ("affinity", "More"), ("contours", "More"), ("ncolor", "More"), ("diameter", "More"),
-    ("gamma", "More"), ("logo", "More"), ("timelapses", "More"), ("train_via_notebook", "More"),
+    ("gamma", "More"), ("logo", "More"),
 ]
+MOVED = {"timelapses": "training", "train_via_notebook": "notebook"}  # pages that left the site -> where to send readers
 ADMON = {"note": "note", "tip": "tip", "warning": "caution", "important": "caution", "danger": "danger",
          "seealso": "note", "hint": "tip", "attention": "caution", "caution": "caution", "error": "danger"}
 
@@ -240,6 +242,21 @@ def admonitions_md(s):
     return s
 
 
+SHELL = re.compile(r"(?:\$ )?(?:(?:omnipose|python3?|pip3?|pipx|uvx?|conda|mamba|pixi|git|cd|export|set|source|mkdir|ls|sudo|apt|brew|curl|wget)"
+                   r"(?!\s*[=(.,])\b|--\w)")
+PYTHON = re.compile(r"^\s*(?:import|from|def|class|for|with|print)\b|[\w\])]\s*=\s|\w\(", re.M)
+
+
+def label_fences(md):
+    """Name the language of fences that have none: shell commands, Python, or plain text."""
+    def f(m):
+        code = [ln.strip() for ln in m.group(2).split("\n") if ln.strip() and not ln.strip().startswith("#")]
+        lang = "bash" if code and SHELL.match(code[0]) else "python" if PYTHON.search(m.group(2)) else "text"
+        return f"{m.group(1)}```{lang}\n{m.group(2)}{m.group(1)}```"
+    return re.sub(r"^([ \t]*)``` *(?:unlabeled)?[ \t]*\n(.*?)^\1```(?=[ \t]*$)|(?:^([ \t]*)```.*?^\3```[ \t]*$)",
+                  lambda m: m.group(0) if m.group(2) is None else f(m), md, flags=re.M | re.S)
+
+
 def frontmatter(page, extra=""):
     title, col = TITLES[page]
     fm = f"---\ntitle: {json.dumps(title)}\n"
@@ -279,13 +296,16 @@ print(json.dumps({'usage': (p.usage or p.format_usage()).replace('%(prog)s', 'om
         if r.returncode == 0 and r.stdout.strip():
             d = json.loads(r.stdout.strip().splitlines()[-1])
             import html as _h
+
+            def help_html(s):  # flags named in the help are code, so they do not wrap at their hyphens
+                return re.sub(r"`([^`]+)`|(?<![\w-])(--[A-Za-z][\w-]*)", lambda m: f"<code>{m.group(1) or m.group(2)}</code>", _h.escape(s))
             usage = d["usage"] if d["usage"].startswith("usage:") else "usage: " + d["usage"]
             out = ["```text\n" + usage + "\n```\n"]
             for g in d["groups"]:
                 out.append(f"## {g['title']}\n")
                 if g["description"]:
                     out.append(g["description"] + "\n")
-                items = "".join(f'<dt><code>{_h.escape(", ".join(a["opts"]))}</code></dt><dd>{_h.escape(a["help"])}</dd>'
+                items = "".join(f'<dt><code>{_h.escape(", ".join(a["opts"]))}</code></dt><dd>{help_html(a["help"])}</dd>'
                                 for a in g["actions"])
                 out.append(f'<dl class="cli-args">{items}</dl>\n')
             return "\n".join(out)
@@ -322,10 +342,10 @@ def convert_rst(page):
     src = re.sub(r"^\.\. toctree::.*?(?=^\S|\Z)", toctree, src, flags=re.M | re.S)
     argparse_marker = "ARGPARSE_PLACEHOLDER_X"
     src = re.sub(r"^\.\. argparse::.*?(?=^\S|\Z)", argparse_marker + "\n\n", src, flags=re.M | re.S)
-    # literal blocks (::) and bare code-block directives are Python, as Sphinx's highlight_language says
-    src = re.sub(r"^([ \t]*)\.\. code-block::[ \t]*$", r"\1.. code-block:: python", src, flags=re.M)
-    src = re.sub(r"^([ \t]*)::[ \t]*$", r"\1.. code-block:: python", src, flags=re.M)
-    src = re.sub(r"^([ \t]*)(?!\.\. )(\S[^\n]*?\S)::[ \t]*$", r"\1\2:\n\n\1.. code-block:: python", src, flags=re.M)
+    # literal blocks (::) and bare code-block directives name no language; label_fences() works it out
+    src = re.sub(r"^([ \t]*)\.\. code-block::[ \t]*$", r"\1.. code-block:: unlabeled", src, flags=re.M)
+    src = re.sub(r"^([ \t]*)::[ \t]*$", r"\1.. code-block:: unlabeled", src, flags=re.M)
+    src = re.sub(r"^([ \t]*)(?!\.\. )(\S[^\n]*?\S)::[ \t]*$", r"\1\2:\n\n\1.. code-block:: unlabeled", src, flags=re.M)
     # roles pandoc cannot know about -> plain RST it can
     src = re.sub(r":(?:py|bash):`([^`]+)`", r"``\1``", src)
     src = re.sub(r":header-[23]:`([^`]+)`", lambda m: re.sub(r"(^|\s)_", r"\1\\_", m.group(1)), src)
@@ -354,20 +374,13 @@ def convert_rst(page):
     src = re.sub(r":doc:`([^`]+)`", doc, src)
     src = re.sub(r":ref:`([^`]+)`", ref, src)
     src = re.sub(r":(mod|func|class|meth|attr|obj|data):`([^`]+)`", api, src)
-    md = subprocess.run(["pandoc", "-f", "rst", "-t", "gfm+tex_math_dollars", "--wrap=none", "--shift-heading-level-by=1"],
+    md = subprocess.run(["pandoc", "-f", "rst", "-t", "gfm+tex_math_dollars", "--wrap=none", "--shift-heading-level-by=1",
+                         "--lua-filter", os.path.join(HERE, "deflist.lua")],
                         input=src, capture_output=True, text=True, check=True).stdout
     md = re.sub(r"APICODE(.+?)APICODE", r"`\1`", md)
     md = re.sub(r"\$`([^`\n]+)`\$", r"$\1$", md)  # newer pandoc writes inline math as $`x`$
     md = re.sub(r'<span class="title-ref">(.+?)</span>', r"*\1*", md)  # RST default role: Furo shows italics
-    md = re.sub(r"^``` *$\n(?=(?:(?!^```).*\n)*?^```)", "```python\n", md, flags=re.M) if False else md
-    out, inside = [], False
-    for line in md.split("\n"):
-        if line.startswith("```"):
-            if not inside and line.strip() == "```":
-                line = "```python"
-            inside = not inside
-        out.append(line)
-    md = "\n".join(out)
+    md = label_fences(md)
     # GitHub alert blockquotes (> [!TIP]) -> Starlight asides
     def alert(m):
         body = re.sub(r"^> ?", "", m.group(2), flags=re.M).strip()
@@ -385,6 +398,33 @@ def convert_rst(page):
 def nb_summary(what):
     return (f'<summary><span class="nb-collapsed">Show code cell {what}</span>'
             f'<span class="nb-expanded">Hide code cell {what}</span></summary>')
+
+
+# one saved log line (rich writes each as its own <pre>, padded with spaces to the width of the terminal)
+LOG_PRE = re.compile(r"""\s*(<pre style="white-space:pre;overflow-x:auto[^>]*>)(.*?)</pre>\s*""", re.S)
+LONG_LOG = 8  # lines; longer logs start collapsed
+
+
+def log_block(lines, collapse=True):
+    """The log lines a cell printed in a row, as one block."""
+    block = '<div class="nb-html nb-log">\n<pre>' + "\n".join(lines) + "</pre>\n</div>"
+    if not collapse or len(lines) <= LONG_LOG:
+        return block
+    return (f'<details class="nb-hide">\n<summary><span class="nb-collapsed">Show log ({len(lines)} lines)</span>'
+            f'<span class="nb-expanded">Hide log</span></summary>\n\n{block}\n\n</details>')
+
+
+def figure_grids(parts):
+    """Three or more interactive figures in a row (one small image each) share a grid."""
+    out, run = [], []
+    for p in parts + [""]:
+        if p.startswith('<div class="nb-html">') and p.count('class="ocd-svgfig"') == 1:
+            run.append(p)
+            continue
+        out += ['<div class="nb-grid">\n\n' + "\n\n".join(run) + "\n\n</div>"] if len(run) > 2 else run
+        run = []
+        out.append(p)
+    return out[:-1]
 
 
 def convert_nb(page):
@@ -429,9 +469,16 @@ def convert_nb(page):
                 parts.append('<div class="nb-input">\n\n' + code + "\n\n</div>")
             if "remove-output" in tags:
                 continue
-            out_start = len(parts)
-            for o in c.get("outputs", []):
+            out_start, log = len(parts), []
+            for o in c.get("outputs", []) + [{}]:  # the empty one writes out a log that ends the cell
                 d = o.get("data", {})
+                m = LOG_PRE.fullmatch("".join(d.get("text/html", "")))
+                if m:
+                    log += [ln.rstrip() for ln in m.group(2).split("\n") if ln.strip()]
+                    continue
+                if log and "application/vnd.jupyter.widget-view+json" not in d:  # progress bars are not shown
+                    parts.append(log_block(log, "hide-output" not in tags))
+                    log = []
                 if o.get("output_type") == "stream":
                     t = "".join(o.get("text", "")).rstrip()
                     if t and not (o.get("name") == "stderr" and KERNEL_WARNING.search(t)):
@@ -456,6 +503,7 @@ def convert_nb(page):
                     continue
                 elif "text/plain" in d and "application/vnd.jupyter.widget-view+json" not in d:
                     parts.append('```text frame="none" class="nb-output"\n' + "".join(d["text/plain"]).rstrip() + "\n```")
+            parts[out_start:] = figure_grids(parts[out_start:])
             if "hide-output" in tags and len(parts) > out_start:
                 inner = "\n\n".join(parts[out_start:])
                 del parts[out_start:]
@@ -482,7 +530,7 @@ readme = open(os.path.join(DOCS, "../README.rst")).read()
 intro = readme.split(".. _intro_start:")[1].split(".. _intro_stop:")[0]
 intro_md = subprocess.run(["pandoc", "-f", "rst", "-t", "gfm+tex_math_dollars", "--wrap=none"], input=intro,
                           capture_output=True, text=True, check=True).stdout
-intro_md = intro_md.replace("](_static/", "](/_static/").replace('src="_static/', 'src="/_static/')
+intro_md = label_fences(intro_md).replace("](_static/", "](/_static/").replace('src="_static/', 'src="/_static/')
 groups = {}
 for p, g in PAGES:
     groups.setdefault(g, []).append(p)
@@ -537,8 +585,6 @@ DEPTH = {"Basics": 3, "Examples": 2, "Project": 2, "More": 2}  # maxdepth of eac
 def card(g):
     items = []
     for p in groups[g]:
-        if p in ("timelapses", "train_via_notebook"):  # hidden toctree in index.rst
-            continue
         if p in ("examples/mono_channel_bact", "examples/multi_channel_cyto", "examples/mono_channel_3D"):
             continue  # listed under "In a notebook"
         if p == "api":
@@ -557,11 +603,12 @@ _body = re.sub(r":doc:`api/index`", "`API reference </api/omnipose/>`__", _body)
 _body = re.sub(r":doc:`([^`]+)`", lambda m: (lambda h, t: f"`{t} <{h}>`__" if h else t)(*resolve_doc(m.group(1), "index")), _body)
 index_body = subprocess.run(["pandoc", "-f", "rst", "-t", "gfm", "--wrap=none", "--shift-heading-level-by=1"],
                             input=_body + "\n\n" + LINKS_RST, capture_output=True, text=True, check=True).stdout.strip()
+index_body = label_fences(index_body)
 
 # sphinx-design grid 1 1 2 2: Basics alone on the left, Examples / Project / More stacked on the right
 cards = [f'<div class="toc-col">{card("Basics")}</div>',
          f'<div class="toc-col">{card("Examples")}{card("Project")}{card("More")}</div>']
-index = ('---\ntitle: "Omnipose"\nsinebow: 10\ntableOfContents: false\nhideTitle: true\n---\n\n'
+index = ('---\ntitle: "Omnipose"\nsinebow: 10\ntableOfContents: false\nhideTitle: true\nnext: {link: /installation/, label: Installation}\n---\n\n'
          '<img class="home-graphic no-lightbox" src="/_static/logo3.png" alt="Omnipose segmentation of bacteria" />\n\n' + intro_md +
          "\n" + index_body + "\n\n"
          '<div class="toc-grid">\n' + "\n".join(cards) + "\n</div>\n")
@@ -575,12 +622,12 @@ for f in os.listdir(os.path.join(DOCS, "_static")):
         shutil.copyfile(os.path.join(DOCS, "_static", f), os.path.join(sd, f))
 
 # old Sphinx URLs -> new pages (static meta-refresh stubs work on any host)
-for p, _ in PAGES:
+for p, to in [(p, p) for p, _ in PAGES] + list(MOVED.items()):
     stub = os.path.join(PUB, p + ".html")
     os.makedirs(os.path.dirname(stub), exist_ok=True)
     open(stub, "w").write(f'<!doctype html><meta charset="utf-8"><title>Redirecting</title>'
-                          f'<link rel="canonical" href="{url(p)}"><meta http-equiv="refresh" content="0; url={url(p)}">'
-                          f'<a href="{url(p)}">{TITLES[p][0]}</a>\n')
+                          f'<link rel="canonical" href="{url(to)}"><meta http-equiv="refresh" content="0; url={url(to)}">'
+                          f'<a href="{url(to)}">{TITLES[to][0]}</a>\n')
 
 # sidebar per-page colors + sidebar config
 css = []
@@ -595,7 +642,7 @@ css.append('.toc-card a[href^="/api/omnipose/"] { color: var(--sinebow20) !impor
 open(os.path.join(SITE, "src/styles/sidebar-colors.css"), "w").write("\n".join(css) + "\n")
 sidebar = []
 for g in ("Basics", "Examples", "Project", "More"):
-    sidebar.append({"label": g, "items": [p.lower() for p in groups[g] if p not in ("api", "timelapses", "train_via_notebook")]})
+    sidebar.append({"label": g, "items": [p.lower() for p in groups[g] if p != "api"]})
 json.dump(sidebar, open(os.path.join(SITE, "sidebar.json"), "w"), indent=1)
 json.dump(report, open(os.path.join(SITE, "report.json"), "w"), indent=1)
 print(f"{len(PAGES)} pages, unresolved: {len(report['unresolved'])}, broken in Sphinx too: {report['sphinx_broken']}")

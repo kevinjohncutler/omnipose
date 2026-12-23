@@ -1,5 +1,4 @@
-"""Top-level model class (:class:`OmniModel`), plus eval/train methods
-and the pretrained-model registry."""
+"""The model class (:class:`OmniModel`), its eval and train methods, and the model registry."""
 
 from .imports import *
 from .helpers import resolve_pretrained_model
@@ -19,67 +18,73 @@ def _model_props(
     return locals()
 
 class OmniModel:
-    """
-
-    Parameters
-    -------------------
-
-    gpu: bool (optional, default False)
-        whether or not to save model to GPU, will check if GPU available
-        
-    pretrained_model: str or list of strings (optional, default False)
-        path to pretrained model(s), if None or False, no model loaded
-        
-    model_type: str (optional, default None)
-        'cyto'=cytoplasm model; 'nuclei'=nucleus model; if None, pretrained_model used
-        
-    net_avg: bool (optional, default True)
-        loads the 4 built-in networks and averages them if True, loads one network if False
-        
-    diam_mean: float (optional, default 30.)
-        mean 'diameter' used for rescaling; 17. for 'nuclei' models, 30. for all others
-
-    device: torch device (optional, default None)
-        where model is saved, overrides gpu input
-        
-    nchan: int (optional, default 1)
-        number of image channels the network takes (set to 2 for two-channel named models)
-
-    nclasses: int (optional, default None)
-        number of abstract prediction classes (2 = distance + flow, 3 = + boundary);
-        set from the model name for named models
-
-    dim: int (optional)
-        number of spatial dimensions of the network (2 or 3)
-
-    arch: str (optional, default None)
-        'unet' (UnetND) or 'eq-unet' (networks.equivariant.EquivariantUnetND, whose predictions transform
-        exactly with the image under the chosen symmetry group). New 3D models default to 'eq-unet', which merges
-        far fewer touching cells (docs/notes/training_findings.md); new 2D models default to 'unet', as do 3D models
-        with options that only UnetND has (residual_on=False, concatenation, dropout). A saved eq-unet model carries
-        its architecture in the file and is rebuilt from it; files without that header load as UnetND.
-
-    group: str (optional, default None)
-        eq-unet symmetry group: 'd4' (2D default: 90-degree rotations and flips), 'd4z2' (3D default: in-plane
-        d4 plus a depth flip, for anisotropic voxels), 'oh' (all 48 cube symmetries, isotropic 3D only), 'flips'.
-
-    fixed_axes: tuple of int (optional, default ())
-        eq-unet: axes the symmetry group leaves alone (no swaps, no flips), e.g. (0,) for a leading time axis.
-        'd4' and 'd4z2' already act only on the trailing two or three axes.
-
-    eq_backend: str (optional, default 'auto')
-        eq-unet convolution backend: 'torch' (PyTorch's 2D/3D ops), 'ndtorch' (ndtorch's N-dimensional ops,
-        1 to 4 spatial dims), or 'auto'.
-
-    eq_width: str or float (optional, default 'same-channels')
-        eq-unet width: 'same-channels' (UnetND's channel counts, about |G| times fewer parameters), 'between'
-        (2x the channels), 'same-params' (sqrt(|G|) times the channels), or a channel multiplier.
+    """Omnipose model: builds the network, loads the weights, and carries the eval and train methods.
 
     Built-in models are stored in ``~/.cellpose/models``; set the
     ``CELLPOSE_LOCAL_MODELS_PATH`` environment variable before importing
     ``omnipose.models`` to use a different directory.
-    
 
+    ``OmniModel.eval`` and ``OmniModel.train`` are defined in ``omnipose.models.eval`` and
+    ``omnipose.models.train`` and attached to the class at import, so their reference entries
+    are on those two pages.
+
+    Parameters
+    ----------
+    gpu : bool, default False
+        whether or not to put the model on the GPU, will check if GPU available
+
+    pretrained_model : str or list of str, default False
+        path to pretrained model(s); if None or False, no file is loaded
+
+    model_type : str, optional
+        name of a built-in model, e.g. ``'bact_phase_affinity'``; if None, pretrained_model used
+
+    net_avg : bool, default True
+        loads the 4 built-in networks and averages them if True, loads one network if False
+
+    use_torch : bool, default True
+        part of the file name of built-in models; leave it on
+
+    device : torch.device, optional
+        device that holds the model, overrides gpu input
+
+    Other Parameters
+    ----------------
+    diam_mean : float, default 30.0
+        mean 'diameter' used for rescaling; 17. for ``'nuclei'`` models, 30. for all others
+
+    nchan : int, default 1
+        number of image channels the network takes (set to 2 for two-channel named models)
+
+    nclasses : int, default None
+        number of abstract prediction classes (2 = distance + flow, 3 = + boundary);
+        set from the model name for named models, required otherwise
+
+    dim : int, default 2
+        number of spatial dimensions of the network (2 or 3)
+
+    arch : str, default None
+        ``'unet'`` (UnetND) or ``'eq-unet'`` (networks.equivariant.EquivariantUnetND, whose predictions transform
+        exactly with the image under the chosen symmetry group). New 3D models default to ``'eq-unet'``, which merges
+        far fewer touching cells (docs/notes/training_findings.md); new 2D models default to ``'unet'``, as do 3D models
+        with options that only UnetND has (residual_on=False, concatenation, dropout). A saved eq-unet model carries
+        its architecture in the file and is rebuilt from it; files without that header load as UnetND.
+
+    group : str, default None
+        eq-unet symmetry group: ``'d4'`` (2D default: 90-degree rotations and flips), ``'d4z2'`` (3D default: in-plane
+        d4 plus a depth flip, for anisotropic voxels), ``'oh'`` (all 48 cube symmetries, isotropic 3D only), ``'flips'``.
+
+    fixed_axes : tuple of int, default ()
+        eq-unet: axes the symmetry group leaves alone (no swaps, no flips), e.g. (0,) for a leading time axis.
+        ``'d4'`` and ``'d4z2'`` already act only on the trailing two or three axes.
+
+    eq_backend : str, default 'auto'
+        eq-unet convolution backend: ``'torch'`` (PyTorch's 2D/3D ops), ``'ndtorch'`` (ndtorch's N-dimensional ops,
+        1 to 4 spatial dims), or ``'auto'``.
+
+    eq_width : str or float, default 'same-channels'
+        eq-unet width: ``'same-channels'`` (UnetND's channel counts, about |G| times fewer parameters), ``'between'``
+        (2x the channels), ``'same-params'`` (sqrt(|G|) times the channels), or a channel multiplier.
     """
     
     def __init__(self, gpu=False, pretrained_model=False,

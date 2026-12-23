@@ -1,4 +1,4 @@
-"""omnipose.gui — ocdkit.viewer plugin for Omnipose / omnipose.
+"""ocdkit.viewer plugin for Omnipose.
 
 Hosts the ocdkit plugin shim and an in-package Segmenter wrapper. The full
 GUI machinery lives in ``ocdkit.viewer`` (sibling package); ``ocdkit_plugin.py``

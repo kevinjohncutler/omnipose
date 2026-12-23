@@ -1,3 +1,4 @@
+"""OmniModel.eval: run the network on images and reconstruct masks."""
 from .imports import *
 
 import inspect
@@ -16,19 +17,24 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
          omni=True, calc_trace=False, verbose=False, transparency=False,
          loop_run=False, model_loaded=False, cuda_graph=False, autocast=False, cudnn_benchmark=False,
          net_output=None, return_net_output=False, **kwargs):
-    """
-        Evaluation for OmniModel. Segment list of images x, or 4D array - Z x nchan x Y x X
+    """Segment images: run the network and reconstruct masks.
+
+        Method of OmniModel: call it as ``model.eval(...)``. Segments a list of images x, or a 4D array - Z x nchan x Y x X.
+
+        Keyword arguments that are not listed under Parameters go to ``core.compute_masks``; the most used are
+        listed under Other Parameters. eval warns about and ignores any keyword that no downstream function accepts.
 
         Parameters
         ----------
-        x: list or array of images
-            can be list of 2D/3D/4D images, or array of 2D/3D/4D images
+        x : list or array of images, or a path
+            can be list of 2D/3D/4D images, or array of 2D/3D/4D images; also a path to one image file, a path to a
+            folder (every image file in it is used, sorted by name), or a torch Dataset
 
-        batch_size: int (optional, default 8)
-            number of 224x224 patches to run simultaneously on the GPU
+        batch_size : int, default 8
+            number of tiles to run simultaneously on the GPU, used with tile=True or do_3D=True
             (can make smaller or bigger depending on GPU memory usage)
 
-        channels: list (optional, default None)
+        channels : list, optional
             list of channels, either of length 2 or of length number of images by 2.
             First element of list is the channel to segment (0=grayscale, 1=red, 2=green, 3=blue).
             Second element of list is the optional nuclear channel (0=none, 1=red, 2=green, 3=blue).
@@ -36,134 +42,152 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
             in green and nuclei in blue, input [2,3]. To segment one grayscale image and one
             image with cells in green and nuclei in blue, input [[0,0], [2,3]].
 
-        channel_axis: int (optional, default None)
+        channel_axis : int, optional
             if None, channels dimension is attempted to be automatically determined
 
-        z_axis: int (optional, default None)
+        z_axis : int, optional
             if None, z dimension is attempted to be automatically determined
 
-        normalize: bool (default, True)
+        normalize : bool, default True
             normalize data so 0.0=0.01st percentile and 1.0=99.99th percentile of image intensities in each channel
 
-        invert: bool (optional, default False)
+        invert : bool, default False
             invert image pixel intensity before running network
 
-        rescale_factor: float (optional, default None)
+        rescale_factor : float, optional
             resize factor for each image, if None, set to 1.0
             NOTE: the legacy kwarg `rescale` is no longer accepted (it is ignored with a warning); use `rescale_factor`.
 
-        diameter: float (optional, default None)
-            diameter for each image (only used if rescale_factor is None), 
+        diameter : float, optional
+            diameter for each image (only used if rescale_factor is None),
             if diameter is None, set to diam_mean
 
-        do_3D: bool (optional, default False)
+        do_3D : bool, default False
             set to True to run 3D segmentation on 4D image input
 
-        anisotropy: float (optional, default None)
+        anisotropy : float, optional
             for 3D segmentation, optional rescaling factor (e.g. set to 2.0 if Z is sampled half as dense as X or Y)
 
-        net_avg: bool (optional, default True)
+        net_avg : bool, default True
             runs the 4 built-in networks and averages them if True, runs one network if False
 
-        augment: bool (optional, default False)
-            tiles image with overlapping tiles and flips overlapped regions to augment
+        augment : bool, default False
+            tiles image with overlapping tiles and flips overlapped regions to augment. Without do_3D it has
+            no effect unless tile=True, and augment=True with tile=True currently raises an error
 
-        tile: bool (optional, default False)
+        tile : bool, default False
             tiles image to ensure GPU/CPU memory usage limited (recommended)
 
-        tile_overlap: float (optional, default 0.1)
+        tile_overlap : float, default 0.1
             fraction of overlap of tiles when computing flows
 
-        resample: bool (optional, default True)
-            run dynamics at original image size (will be slower but create more accurate boundaries)
+        bsize : int, default 224
+            tile size in pixels, used when tile=True
 
-        interp: bool (optional, default True)
-            interpolate during 2D dynamics (not available in 3D) 
-            (in previous versions it was False)
-            (interp, flow_threshold, mask_threshold, and min_size are passed to
-            compute_masks through **kwargs; eval warns about and ignores any
-            keyword that no downstream function accepts)
+        num_workers : int, default 8
+            not used
 
-        flow_threshold: float (optional, default 0.4)
-            flow error threshold (all cells with errors below threshold are kept) (not used for 3D)
+        loader_batch_size : int, default 1
+            number of images to run through the network at once
 
-        mask_threshold: float (optional, default 0.0)
-            all pixels with value above threshold kept for masks, decrease to find more and larger masks
+        batch_mode : str, default 'auto'
+            how images of different shapes are batched: ``'auto'``, ``'group'`` (images of the same shape together),
+            ``'pad'`` (pad all images to one shape), or ``'single'`` (one image at a time)
 
-        compute_masks: bool (optional, default True)
+        resample : bool, default True
+            run dynamics at original image size (will be slower but create more accurate boundaries); if False, the
+            dynamics run at the rescaled size, and the masks are returned at that size
+
+        compute_masks : bool, default True
             Whether or not to compute dynamics and return masks.
 
-        min_size: int (optional, default 15)
-            minimum number of pixels per mask, can turn off with -1
+        show_progress : bool, default True
+            show a progress bar
 
-        stitch_threshold: float (optional, default 0.0)
+        stitch_threshold : float, default 0.0
             if stitch_threshold>0.0 and not do_3D, masks are stitched in 3D to return volume segmentation
 
-        omni: bool (optional, default True)
+        omni : bool, default True
             use omnipose mask reconstruction features
-        
-        calc_trace: bool (optional, default False)
+
+        calc_trace : bool, default False
             calculate pixel traces and return as part of the flow
-            
-        verbose: bool (optional, default False)
-            turn on additional output to logs for debugging 
-        
-        transparency: bool (optional, default False)
-            modulate flow opacity by magnitude instead of brightness (can use flows on any color background) 
-        
-        loop_run: bool (optional, default False)
+
+        verbose : bool, default False
+            turn on additional output to logs for debugging
+
+        transparency : bool, default False
+            modulate flow opacity by magnitude instead of brightness (can use flows on any color background)
+
+        loop_run : bool, default False
             internal variable for determining if model has been loaded, stops model loading in loop over images
 
-        model_loaded: bool (optional, default False)
-            internal variable for determining if model has been loaded, used in ``__main__.py``
+        model_loaded : bool, default False
+            internal variable for determining if model has been loaded, used by the command-line runner (``cli/runner.py``)
 
-        cuda_graph: bool (optional, default False)
+        cuda_graph : bool, default False
             replay the network forward from a CUDA graph, one per input shape (NVIDIA GPUs, untiled
             evaluation): a shape runs eagerly the first time and is captured the second time it is seen.
             Same kernels in the same order, so outputs are bit-identical to eager. Pays off only where the
             forward is launch-bound (small images, fast GPUs); each captured shape keeps its own activation
             memory.
 
-        cudnn_benchmark: bool (optional, default False)
+        cudnn_benchmark : bool, default False
             let cuDNN time its deterministic algorithms for each new input shape and keep the fastest
             (torch.backends.cudnn.benchmark during the forward; cudnn.deterministic stays on). Identical masks
             on every test image, 5 to 30% faster forward, but the first call at each shape pays the timing,
             and the chosen algorithm (and so the last bits of the network output) can differ between runs.
 
-        autocast: bool, str, or torch.dtype (optional, default False)
-            run the network forward under mixed precision (True or 'bf16' = bfloat16; 'fp16' = float16).
+        autocast : bool, str, or torch.dtype, default False
+            run the network forward under mixed precision (True or ``'bf16'`` = bfloat16; ``'fp16'`` = float16).
             On an RTX 5060 Ti bfloat16 cut eval time by 26% (2D) and 48% (3D), but the masks change (3D
             agreement with fp32: Jaccard index 0.82 at IoU 0.8), and float16 overflowed to NaN in
             bact_phase_omni and gave no masks with plant_omni.
 
-        return_net_output: bool (optional, default False)
+        return_net_output : bool, default False
             also return the network output of every image as ``result.net_output``: a list of
-            (nclasses, *spatial) tensors on the model device, unpadded and resampled, i.e. exactly what
+            ``(nclasses, *spatial)`` tensors on the model device, unpadded and resampled, i.e. exactly what
             mask reconstruction reads. An attribute only, so ``masks, flows = result`` still unpacks.
 
-        net_output: list of tensors or arrays (optional, default None)
+        net_output : list of tensors or arrays, optional
             a previous call's ``result.net_output``: skip image preprocessing and the network and
             reconstruct masks from these outputs (x then only has to have the same number of images).
             Masks are bit-identical to a full call with the same image and model, so a sweep over
             mask_threshold (or other reconstruction settings) runs the network once. Not with do_3D.
 
+        Other Parameters
+        ----------------
+        interp : bool, default True
+            interpolate the flow between pixels during the dynamics; in 2D this applies only with suppress=False
+
+        flow_threshold : float, default 0.4
+            flow error threshold (all cells with errors below threshold are kept) (not used for 3D)
+
+        mask_threshold : float, default 0.0
+            all pixels with value above threshold kept for masks, decrease to find more and larger masks
+
+        min_size : int, default 15
+            minimum number of pixels per mask, can turn off with -1
+
         Returns
         -------
-        Result with attributes:
+        result : Result
+            Unpacks as ``masks, flows`` and has these attributes:
 
-        masks: ndarray, or single 3D array (if do_3D=True)
-            labeled image, where 0=no masks; 1,2,...=mask labels
+            - ``masks``: ndarray, or single 3D array (if do_3D=True): labeled image, where 0=no masks; 1,2,...=mask labels
+            - ``flows``: list of Result objects, one per image, with the attributes listed below
+            - ``net_output``: only with return_net_output=True
 
-        flows: list of Result objects, one per image, with attributes:
-            .rgb      = 8-bit RGB phase plot of flow field
-            .dP       = flows at each pixel
-            .dist     = distance transform
-            .p        = final pixel locations after Euler integration
-            .bd       = boundary output
-            .traces   = pixel traces (nonempty when calc_trace=True)
-            .affinity = affinity values
-            .bounds   = boundary map
+            Attributes of each entry of ``flows``:
 
+            - ``rgb``: 8-bit RGB phase plot of flow field
+            - ``dP``: flows at each pixel
+            - ``dist``: distance field
+            - ``p``: final pixel locations after Euler integration
+            - ``bd``: boundary output
+            - ``traces``: pixel traces (nonempty when calc_trace=True)
+            - ``affinity``: affinity values (with do_3D=True, the boundary map)
+            - ``bounds``: boundary map (not set with do_3D=True)
     """
     # --- Route kwargs to downstream functions ---
     base_args = base_kwargs(locals(), exclude={"self", "x", "kwargs"})

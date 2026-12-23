@@ -1,3 +1,4 @@
+"""Mask cleanup: small masks, holes, and masks at the image edge."""
 from .imports import *
 
 
@@ -94,24 +95,24 @@ def fill_holes_and_remove_small_masks(masks, min_size=None, max_size=None, hole_
 
 # Omnipose version of remove_edge_masks, need to merge (this one is more flexible)
 def clean_boundary(labels, boundary_thickness=3, area_thresh=30, cutoff=0.5):
-    """Delete boundary masks below a given size threshold within a certain distance from the boundary. 
-    
+    """Delete boundary masks below a given size threshold within a certain distance from the boundary.
+
     Parameters
     ----------
-    boundary_thickness: int
-        labels within a stripe of this thickness along the boundary will be candidates for removal. 
-        
-    area_thresh: int
-        labels with area below this value will be removed. 
-        
-    cutoff: float
-        Fraction from 0 to 1 of the overlap with the boundary before the mask is removed. Default 0.5. 
-        Set cutoff to 0 and are_thresh to np.inf if you want any mask touching the boundary to be removed. 
-    
+    labels : ND array, int
+        label matrix
+    boundary_thickness : int, default 3
+        labels within a stripe of this thickness along the boundary will be candidates for removal.
+    area_thresh : int, default 30
+        labels with area below this value will be removed.
+    cutoff : float, default 0.5
+        Fraction from 0 to 1 of the overlap with the boundary before the mask is removed.
+        Set cutoff to 0 and area_thresh to np.inf if you want any mask touching the boundary to be removed.
+
     Returns
-    --------------
-    label matrix with small edge labels removed. 
-    
+    -------
+    clean_labels : ND array, int
+        label matrix with small edge labels removed.
     """
     border_mask = np.zeros(labels.shape, dtype=bool)
     border_mask = binary_dilation(border_mask, border_value=1, iterations=boundary_thickness)

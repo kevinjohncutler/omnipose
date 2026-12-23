@@ -1,6 +1,7 @@
-"""The affinity graph of a label volume (affinity.compute_affinity_gpu) and its boundary
-(affinity.affinity_to_boundary_gpu) as single Triton kernels, for NVIDIA GPUs and, translated to Metal by
-metal_kernels.py, Apple GPUs.
+"""The affinity graph of a label volume and its boundary as single Triton kernels.
+
+They replace affinity.compute_affinity_gpu and affinity.affinity_to_boundary_gpu on NVIDIA GPUs and, translated
+to Metal by metal_kernels.py, on Apple GPUs.
 
 The torch versions materialize every shifted copy of the labels: a float32 replicate-padded copy, a stack of
 all 3^D shifted copies, an int64 copy of that stack, a seam mask of the same size, and then the comparison.
@@ -35,8 +36,9 @@ _LABEL_DTYPES = (torch.int32, torch.int64)
 
 @functools.cache
 def available() -> bool:
-    """Whether Triton 3.0 or later is installed (the version these kernels are written and tested for; the
-    same check as eikonal_triton.available). torch 2.2 and 2.3 ship Triton 2.x and get the torch path."""
+    """Whether Triton 3.0 or later is installed.
+
+    These kernels are written and tested for that version (the same check as eikonal_triton.available). torch 2.2 and 2.3 ship Triton 2.x and get the torch path."""
     try:
         import triton
         import triton.language  # noqa: F401
@@ -59,7 +61,9 @@ def device_ok(t: torch.Tensor) -> bool:
 
 
 def affinity_supported(clabels: torch.Tensor, steps) -> bool:
-    """Whether compute_affinity() applies: CUDA or MPS int32/int64 labels, 2 or 3 spatial dims, and the standard
+    """Whether compute_affinity() applies.
+
+    It needs CUDA or MPS int32/int64 labels, 2 or 3 spatial dims, and the standard
     3^D step table of utils.kernel_setup (itertools.product order)."""
     nd = clabels.dim()
     if nd not in (2, 3) or clabels.dtype not in _LABEL_DTYPES or not device_ok(clabels):
@@ -69,7 +73,9 @@ def affinity_supported(clabels: torch.Tensor, steps) -> bool:
 
 
 def seam_spec(n0, seam_ends, seam_starts):
-    """('none', None) | ('regular', L) | ('flags', int8 numpy array of length n0) | (None, None) if a seam
+    """How the seams between concatenated images are laid out.
+
+    ``('none', None)`` | ``('regular', L)`` | ``('flags', int8 numpy array of length n0)`` | ``(None, None)`` if a seam
     index is out of range (the torch code raises; the caller falls back to it)."""
     seam_ends, seam_starts = [int(s) for s in seam_ends], [int(s) for s in seam_starts]
     if not seam_ends and not seam_starts:

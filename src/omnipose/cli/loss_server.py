@@ -1,8 +1,9 @@
 """Live training loss viewer with session browser.
 
 Usage:
-    omnipose loss-server /path/to/models            # scan a directory
-    omnipose loss-server /path/to/loss.json         # single session
+
+    omnipose-loss-server /path/to/models            # scan a directory
+    omnipose-loss-server /path/to/loss.json         # single session
     python -m omnipose.cli.loss_server . --port 8080
 """
 
@@ -156,6 +157,7 @@ class LossViewerHandler(SimpleHTTPRequestHandler):
 
 
 def main():
+    """Entry point of ``omnipose-loss-server``: serve the loss viewer for a folder or one loss history file."""
     parser = argparse.ArgumentParser(description='Training loss viewer with session browser')
     parser.add_argument('path', nargs='?', default='.',
                         help='Directory to scan for *_loss_history.json, or a specific JSON file')

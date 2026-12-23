@@ -62,7 +62,9 @@ _INF = 200
 
 
 def required_window(scale_range: float, rescale_max: float = 1.0) -> int:
-    """Reach window K needed so that no crop's output neighbors fall outside it: ceil(sqrt(2) / smallest scale), where the
+    """Reach window K needed so that no crop's output neighbors fall outside it.
+
+    This is ceil(sqrt(2) / smallest scale), where the
     augmentation draws per-axis scales in [min(r, 1/r), max(r, 1/r)] / rescale (see augment.random_crop_warp)."""
     r = float(scale_range)
     s_min = (min(r, 1.0 / r) if r > 0 else 1.0) / max(float(rescale_max), 1e-6)
@@ -361,8 +363,10 @@ def vote_sources(reach_win: torch.Tensor, uy: torch.Tensor, ux: torch.Tensor, K:
 
 
 class LazyVote:
-    """One crop on the device path, waiting for the batch vote (``GraphSources.stack`` runs ``_vote`` once for all crops: on a
-    graphics processor the cost is the number of operations, not the number of pixels). Holds the reach window, the sampling
+    """One crop on the device path, waiting for the batch vote.
+
+    ``GraphSources.stack`` runs ``_vote`` once for all crops: on a graphics processor the cost is the number of
+    operations, not the number of pixels. Holds the reach window, the sampling
     grid, and the padding. Indexing gives the nearest-neighbor sources, which the augmentation's blank-crop test reads."""
 
     def __init__(self, win, grid, padding, near):
@@ -410,8 +414,10 @@ _SCIPY_PAD = {"constant": "zeros", "nearest": "border", "mirror": "reflection"}
 
 
 def crop_sources_numpy(reach: np.ndarray, M_inv, tyx, offset, mode: str, K: int = 3, interp: str = "vote"):
-    """Host path (DataLoader workers): the same on the CPU, with scipy's conventions for the affine map and the padding
-    (``mode`` 'constant' | 'nearest' | 'mirror'). "nearest" interpolation is scipy's order-0 affine_transform, as the CPU label warp."""
+    """Host path (DataLoader workers): the same as crop_sources_torch, on the CPU.
+
+    Follows scipy's conventions for the affine map and the padding (``mode`` 'constant' | 'nearest' | 'mirror').
+    "nearest" interpolation is scipy's order-0 affine_transform, as the CPU label warp."""
     nw, h, w = reach.shape
     if interp == "vote":
         M = np.asarray(M_inv, np.float64); off = np.asarray(offset, np.float64)
@@ -429,8 +435,9 @@ def crop_sources_numpy(reach: np.ndarray, M_inv, tyx, offset, mode: str, K: int 
 
 
 def blank_proxy(src):
-    """A (H, W) array that is uniform exactly when the crop is blank in the label route's sense (all background, or the interior
-    of one object): the sum of the reach words. Used only for the blank-crop test and "any foreground"."""
+    """A (H, W) array that is uniform exactly when the crop is blank: the sum of the reach words.
+
+    Blank in the label route's sense: all background, or the interior of one object. Used only for the blank-crop test and "any foreground"."""
     return src[0].sum(0)
 
 
@@ -594,13 +601,17 @@ def _at(x: torch.Tensor, dy: int, dx: int) -> torch.Tensor:
 
 
 def despur(aff: torch.Tensor, fg: torch.Tensor, max_iter: int = 100, fill: bool = True, outline_only: bool = False):
-    """Spur cleanup of a target graph: the rule of ``affinity._despur`` (the main pipeline's cleanup of predicted graphs), on the
+    """Spur cleanup of a target graph.
+
+    The rule of ``affinity._despur`` (the main pipeline's cleanup of predicted graphs), on the
     dense batched layout (9, B, H, W) and on the device.
 
     Each round, in the original's order:
-      external spur   a pixel with fewer than 2 face connections: all its connections are cut (both directions)
-      internal spur   a pixel with 2 or more internal face neighbors, two of them opposite: all its connections are made
-    and rounds repeat until nothing changes. (The original's third step, the per-candidate boundary cleanup, only restores
+
+    - external spur: a pixel with fewer than 2 face connections: all its connections are cut (both directions)
+    - internal spur: a pixel with 2 or more internal face neighbors, two of them opposite: all its connections are made
+
+    Rounds repeat until nothing changes. (The original's third step, the per-candidate boundary cleanup, only restores
     symmetry and drops connections toward background; a target graph has neither problem, so it is a no-op here. Tested
     bit for bit against ``_despur`` in tests/test_affinity_warp.py.)
 
@@ -638,7 +649,9 @@ def despur(aff: torch.Tensor, fg: torch.Tensor, max_iter: int = 100, fill: bool 
 
 
 def stack_for_solver(aff: torch.Tensor, fg: torch.Tensor):
-    """(9, B, H, W), (B, H, W) -> the concatenated layout the grid solver takes: ``(9, B*H, W), (B*H, W)``, seam rows. At a seam
+    """Bring a batch of graphs into the concatenated layout the grid solver takes.
+
+    ``(9, B, H, W), (B, H, W)`` -> ``(9, B*H, W), (B*H, W)``, seam rows. At a seam
     omnipose connects a foreground pixel to itself for every step that crosses it."""
     _, B, H, W = aff.shape; a = aff.clone()
     for k in NB:
@@ -649,9 +662,10 @@ def stack_for_solver(aff: torch.Tensor, fg: torch.Tensor):
 
 
 def redecide(Rp: torch.Tensor, yp: torch.Tensor, xp: torch.Tensor, K: int, rounds: int = 1, notch: int = 7, count: bool = False):
-    """Second half of the interpolation, on the output grid and for the whole batch: every pixel that is still a spur (a
-    foreground pixel with fewer than 2 face connections) or a notch (a background pixel with ``notch`` or more foreground
-    neighbors) after the vote is decided again from its neighbors.
+    """Second half of the interpolation, on the output grid and for the whole batch.
+
+    Every pixel that is still a spur (a foreground pixel with fewer than 2 face connections) or a notch (a background
+    pixel with ``notch`` or more foreground neighbors) after the vote is decided again from its neighbors.
 
         spur, background neighbors >= neighbors of other cells   deleted
         spur, otherwise                                          takes the source pixel of one of its face neighbors: the
@@ -709,8 +723,10 @@ _HALF = [k for k in NB if k < CENTER]                 # one direction of every p
 
 
 def support_spurs(aff: torch.Tensor, fg: torch.Tensor) -> torch.Tensor:
-    """Spur pixels by the support rule of the mask pipeline (``affinity._get_affinity_torch``, phases 4 and 6), evaluated once
-    on the given graph, every direction in parallel, with no iteration.
+    """Spur pixels by the support rule of the mask pipeline.
+
+    The rule (``affinity._get_affinity_torch``, phases 4 and 6) is evaluated once on the given graph,
+    every direction in parallel, with no iteration.
 
         an edge is SUPPORTED when triangles close it: at least 2 of the 4 pixels next to both ends are connected to both ends
         (face edge), or both of the 2 such pixels are (diagonal edge), and each end has at least 3 connections
@@ -739,7 +755,9 @@ def support_spurs(aff: torch.Tensor, fg: torch.Tensor) -> torch.Tensor:
 
 
 def remove_spurs(aff: torch.Tensor, fg: torch.Tensor):
-    """One pass of ``support_spurs``: the spur pixels leave the foreground with all their connections. Every other connection of
+    """One pass of ``support_spurs``: the spur pixels leave the foreground with all their connections.
+
+    Every other connection of
     the graph is kept as it was (the rule only decides which PIXELS go). Returns aff, fg, and the removed pixels."""
     B, H, W = fg.shape
     gone = support_spurs(aff, fg)
@@ -1026,9 +1044,10 @@ def _erasable(aff, fg, sp, br, c, cand):
 
 
 def complete_rule(Rp, yp, xp, K, uy=None, ux=None, count=False, notch="veto"):
-    """Cleanup of the warped graph: spurs and one-pixel bridges only (``spurs_and_bridges``; a staircase is left alone), with
-    COMPLETING preferred over erasing where the original object supports it. Fixed stages, each decided for all pixels at
-    once; no iteration.
+    """Cleanup of the warped graph: spurs and one-pixel bridges only.
+
+    See ``spurs_and_bridges``; a staircase is left alone. COMPLETING is preferred over erasing where the
+    original object supports it. Fixed stages, each decided for all pixels at once; no iteration.
 
       join    a flagged pixel in the corner of three sound, mutually connected pixels takes one of their source pixels
               (the one-pixel bump of one side of a contact into the other side)
@@ -1161,7 +1180,9 @@ def _marked(b, y, x, sel, shape):
 
 
 def complete_rule_dense(Rp, yp, xp, K, uy=None, ux=None, size=None):
-    """``complete_rule`` with fixed shapes: no data-dependent shape and no host sync, so it can be captured in a CUDA graph, and
+    """``complete_rule`` with fixed shapes.
+
+    No data-dependent shape and no host sync, so it can be captured in a CUDA graph, and
     pixels that compete for the same neighbor are resolved in a fixed order. Same result, bit for bit, as long as the
     flagged pixels fit in the lists (``size``, default 1/256 of the batch; real batches flag about 1 pixel in 2000). Past that, the
     pixels left out just stay as they are. Changes Rp, yp, xp in place; returns aff, fg."""
@@ -1207,23 +1228,27 @@ CLEAN_ROUNDS = 12
 
 
 def graph_to_flows_batch(src: GraphSources, device, n_iter=None, verbose=False, clean="complete"):
-    """Graph-route counterpart of flows.masks_to_flows_batch (GPU fast path): same Result fields, same solver. ``labels`` is
-    the foreground (1 inside cells): instance ids do not exist on this route and nothing downstream of the solver reads them.
+    """Graph-route counterpart of flows.masks_to_flows_batch (GPU fast path): same Result fields, same solver.
 
-    ``clean``: what happens to spurs of the warped graph before the targets are computed.
-        "complete"  (default) ``complete_rule``: spurs and one-pixel bridges only; completed where the original object
-                    supports it (placed by coverage, using the sampling points), erased where that is safe. A staircase is
-                    left alone. Fixed stages, no iteration.
-        "blocks"    ``block_rule``: the result is built from fully connected 2 x 2 blocks only, so it has no spur
-                    by construction and a second application changes nothing. One pass, all pixels in parallel.
-        "support"   ``remove_spurs``: the mask pipeline's support rule, one pass. Finds the same pixels on real data, but
-                    only deletes (leaves one-pixel gaps in contacts) and has no proof.
-        "none"      the warped graph as is
-        "redecide"  ``redecide`` (spurs deleted or moved to the neighboring cell, notches filled). Models trained on it
-                    scored lower on two seeds; kept for comparison.
-        "fg"        the legacy loop ``despur`` (at most CLEAN_ROUNDS rounds), and every pixel left with no connection is
-                    deleted from the foreground. Kept for comparison.
-        "graph"     ``despur`` only; loose pixels stay foreground (for comparison, not for training)"""
+    ``labels`` is the foreground (1 inside cells): instance ids do not exist on this route and nothing downstream of
+    the solver reads them.
+
+    ``clean``: what happens to spurs of the warped graph before the targets are computed:
+
+    - ``"complete"`` (default): ``complete_rule``: spurs and one-pixel bridges only; completed where the original object
+      supports it (placed by coverage, using the sampling points), erased where that is safe. A staircase is
+      left alone. Fixed stages, no iteration.
+    - ``"blocks"``: ``block_rule``: the result is built from fully connected 2 x 2 blocks only, so it has no spur
+      by construction and a second application changes nothing. One pass, all pixels in parallel.
+    - ``"support"``: ``remove_spurs``: the mask pipeline's support rule, one pass. Finds the same pixels on real data, but
+      only deletes (leaves one-pixel gaps in contacts) and has no proof.
+    - ``"none"``: the warped graph as is
+    - ``"redecide"``: ``redecide`` (spurs deleted or moved to the neighboring cell, notches filled). Models trained on it
+      scored lower on two seeds; kept for comparison.
+    - ``"fg"``: the legacy loop ``despur`` (at most CLEAN_ROUNDS rounds), and every pixel left with no connection is
+      deleted from the foreground. Kept for comparison.
+    - ``"graph"``: ``despur`` only; loose pixels stay foreground (for comparison, not for training)
+    """
     from .flows import _extend_centers_torch_grid
     merged = isinstance(src, SourceBatch) and clean == "complete"
     s = src.to(device) if merged else src.sources().to(device)

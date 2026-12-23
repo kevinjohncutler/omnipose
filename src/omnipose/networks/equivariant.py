@@ -1,5 +1,6 @@
-"""Symmetry-equivariant U-Net: predictions transform exactly with the image under a finite group of axis flips
-and axis permutations (90-degree rotations and transposes in 2D; in 3D the in-plane ones plus a depth flip, or
+"""Symmetry-equivariant U-Net: predictions transform exactly with the image.
+
+The symmetries are a finite group of axis flips and axis permutations (90-degree rotations and transposes in 2D; in 3D the in-plane ones plus a depth flip, or
 all 48 symmetries of the cube).
 
 Every hidden feature is a "regular" feature: one channel per group element (its orientations), ordered
@@ -41,16 +42,18 @@ def _signed_permutations(d):
 
 
 def group_matrices(name, dim, fixed_axes=()):
-    """(|G|, dim, dim) integer matrices M acting on coordinates in array-axis order; identity first. Any dim.
+    """``(|G|, dim, dim)`` integer matrices M acting on coordinates in array-axis order; identity first. Any dim.
 
-    d4: the 8 symmetries of the square on the last two axes (rotations by 90 degrees, transposes, flips); every
-        earlier axis is left alone. 2D: the square's group. 3D: in-plane only (depth fixed). 4D (t, z, y, x): in-plane.
-    d4z2: d4 on the last two axes times a flip of the third-from-last (depth); earlier axes (time) left alone.
-          3D: 16 elements, right for anisotropic voxels. 4D (t, z, y, x): the same 16 with time fixed.
-    oh: all signed permutations of the axes not in ``fixed_axes`` (8 in 2D, 48 in 3D, 384 in 4D); isotropic only.
-    flips: flips of the axes not in ``fixed_axes``. trivial: identity only (an ordinary U-Net built from these layers).
+    - ``d4``: the 8 symmetries of the square on the last two axes (rotations by 90 degrees, transposes, flips); every
+      earlier axis is left alone. 2D: the square's group. 3D: in-plane only (depth fixed). 4D (t, z, y, x): in-plane.
+    - ``d4z2``: d4 on the last two axes times a flip of the third-from-last (depth); earlier axes (time) left alone.
+      3D: 16 elements, right for anisotropic voxels. 4D (t, z, y, x): the same 16 with time fixed.
+    - ``oh``: all signed permutations of the axes not in ``fixed_axes`` (8 in 2D, 48 in 3D, 384 in 4D); isotropic only.
+    - ``flips``: flips of the axes not in ``fixed_axes``.
+    - ``trivial``: identity only (an ordinary U-Net built from these layers).
+
     ``fixed_axes`` (oh and flips) lists axes kept in place and unflipped, e.g. (0,) for a leading time axis.
-    The element order is the same as before this generalization, so saved 2D and 3D models load unchanged.
+    The element order is fixed, so saved 2D and 3D models load unchanged.
     """
     if name not in GROUPS:
         raise ValueError(f'unknown group {name!r}; choose from {GROUPS}')
@@ -538,8 +541,9 @@ def eq_features(nbase, G, eq_width='same-channels'):
 
 
 class EquivariantUnetND(nn.Module):
-    """Drop-in counterpart of UnetND (same constructor arguments plus ``group`` and ``eq_width``, same
-    ``forward(x) -> (y, style)``). Residual blocks with style, as in Omnipose's default UnetND."""
+    """Drop-in counterpart of UnetND that is equivariant under a symmetry group.
+
+    Same constructor arguments plus ``group`` and ``eq_width``, same ``forward(x) -> (y, style)``. Residual blocks with style, as in Omnipose's default UnetND."""
 
     def __init__(self, nbase, nout, sz, residual_on=True, style_on=True, concatenation=False, mkldnn=False, dim=2,
                  checkpoint=False, dropout=False, kernel_size=2, scale_factor=2, dilation=1, norm_type='batch',
@@ -580,7 +584,9 @@ class EquivariantUnetND(nn.Module):
         self.lr_scale = 1.0 / G if (lr_compensation and G > 1) else 1.0
 
     def untied_parameters(self):
-        """The trained parameters no orientation copies share: their gradients are not sums of G terms, so lr_scale
+        """The trained parameters no orientation copies share.
+
+        Their gradients are not sums of G terms, so lr_scale
         does not apply. With it, the output bias, which sets the background distance, trained G times too slowly, and
         2 of 9 small 3D runs never left the starting plateau."""
         norms = [m for m in self.modules() if isinstance(m, EqBatchNorm) and m.G == 1]
@@ -592,7 +598,9 @@ class EquivariantUnetND(nn.Module):
         return super().train(mode)
 
     def to(self, *args, **kwargs):
-        """Also records memory_format: the assembled filters follow it (their free parameters are not 4D/5D, so
+        """Module.to that also records memory_format.
+
+        The assembled filters follow it (their free parameters are not 4D/5D, so
         Module.to would otherwise leave the network channels-first)."""
         fmt = kwargs.get('memory_format')
         if fmt is not None:

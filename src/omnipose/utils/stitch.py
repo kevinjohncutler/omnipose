@@ -1,3 +1,4 @@
+"""Stitching of 2D masks into 3D volumes."""
 from .imports import *
 
 from ocdkit.measure import intersection_over_union

@@ -28,19 +28,22 @@ This is a typical example of using an Omnipose model to segment a list of images
 
 This example shows the same settings used for each image, but you can also pass in a list for ``channels`` that specifies unique values to apply to each image. ``diameter`` must be a single value. 
 See our :doc:`example notebooks <notebook>`
-for a solid introduction and figure notebooks for more advanced examples. 
+for a solid introduction. 
 
 .. tip::
     Use :py:`pretrained_model=<path to model>` in place of :py:`model_type=<model name>` when you want to use a model that is not built-in. 
-    Specify :py:`nclasses` and :py:`nchan` if you encounter any issues in the model initialization (see :ref:`pretrained-models`). 
+    Always pass :py:`nclasses` with it (there is no default), and pass :py:`nchan` and :py:`dim` if they differ from 1 and 2 (see :ref:`pretrained-models`). 
 
 .. _channels:
 
 :header-2:`Channels`
 --------------------
 
+This setting is for models with two channels (``nchan=2``), which is every model in :ref:`this table <pretrained-models>` except ``plant_omni`` and ``bact_phase_affinity``. 
+For one-channel models (those two, and any model you train with the default ``nchan=1``), leave it at ``channels=None``. Passing ``[0,0]`` makes a two-channel input, which a one-channel model cannot run. 
+
 Use ``channels = [0,0]`` for mono-channel images or multi-channel images that you would like converted to grayscale prior to segmentation. 
-``[0,0]`` is what we used to train and evaluate our ``bact_phase_omni``, ``bact_fluor_omni``, ``worm_omni``, ``worm_high_res_omni``, and ``plant_omni`` models. 
+``[0,0]`` is what we used to train and evaluate our ``bact_phase_omni``, ``bact_fluor_omni``, ``worm_omni``, and ``worm_high_res_omni`` models. 
 If you do want to run segmentation on a specific channel of multi-channel images, use `1-based-indexing` ``[i,0]`` with ``i = 1,2,3,...`` for red, green, blue, ..., respectively. 
 For example, you might have blue nuclei that look a lot like fluorescent bacteria, so could use the ``bact_fluor_omni`` model with ``channels = [2,0]``. 
 
@@ -90,8 +93,8 @@ accurate prediction of boundary-derived output like flow and distance at the cen
 do more tests to push this higher. To use this model, images should be rescaled by a factor of ``60.0/D``. 
 
 .. tip::
-    At this time, the diameter used for training is not saved with the model parameters and therefore must be specified using ``mymodel.diam_mean=60.0`` after initializing ``mymodel=models.OmniModel()`` (or by passing ``diam_mean=60.0`` to ``models.OmniModel()``). 
-    30 is the default for every model except `nuclei`-named models, which default to 17, and it can be overwritten as shown. The model's mean diameter only matters when you pass a nonzero ``diameter`` to ``eval``: leave ``diameter`` at 0 or None to disable rescaling. 
+    At this time, the diameter used for training is not saved with the model parameters and therefore must be specified using ``mymodel.diam_mean=60.0`` after initializing ``mymodel=models.OmniModel(model_type='worm_high_res_omni')`` (or by passing ``diam_mean=60.0`` to ``models.OmniModel()``). 
+    30 is the default for every model except ``nuclei``-named models, which default to 17, and it can be overwritten as shown. The model's mean diameter only matters when you pass a nonzero ``diameter`` to ``eval``: leave ``diameter`` at 0 or None to disable rescaling. 
 
 :header-2:`Automatic diameter`
 ------------------------------
@@ -107,14 +110,14 @@ is set too big then Omnipose may under-segment cells.
 :header-2:`Resample`
 --------------------
 
-The network is run on your rescaled image -- where the rescaling factor is determined 
+The network is run on your rescaled image, where the rescaling factor is determined 
 by the diameter you input. For instance, if you have 
 an image with 60 pixel diameter cells, the rescaling factor is 30./60. = 0.5. After network predictions are made,
 the model runs the dynamics. The dynamics can be run at the rescaled 
 size (``resample=False``), or the dynamics can be run on the resampled, interpolated flows 
-at the true image size (``resample=True``). ``resample=True`` will create smoother masks when the 
-cells are large but will be slower. ``resample=False`` can produce some jagged mask edges due to nearest-neighbor interpolation.
-The default is ``resample=True``. 
+at the true image size (``resample=True``, the default). ``resample=True`` will create smoother masks when the 
+cells are large but will be slower. With ``resample=False``, the masks are returned at the rescaled size 
+(half the height and width in this example), so they do not match the original image until you resize them. 
 
 
 .. _3d-settings:
@@ -123,8 +126,8 @@ The default is ``resample=True``.
 -----------------------
 
 Volumetric stacks do not always have the same sampling in XY as they do in Z. 
-Therefore you can set an ``anisotropy`` parameter to allow for differences in 
-sampling, e.g. set to 2.0 if Z is sampled half as dense as X or Y. 
+Therefore, with ``do_3D=True``, you can set an ``anisotropy`` parameter to allow for differences in 
+sampling, e.g. set to 2.0 if Z is sampled half as dense as X or Y. Native 3D models (``dim=3``) ignore ``anisotropy``. 
 
 There may be additional differences in YZ and XZ slices 
 that make them unable to be used for 3D segmentation. 

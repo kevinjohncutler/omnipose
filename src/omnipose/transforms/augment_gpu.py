@@ -126,10 +126,12 @@ def _tri(low, mode, high, shape, device):
 
 
 class GpuSourceCache:
-    """Training images (rescaled to [0, 1] with the whole-image min and max) and labels, kept on the GPU. Labels are
+    """Training images and labels, kept on the GPU.
+
+    Images are rescaled to [0, 1] with the whole-image min and max. Labels are
     stored as int16 (exact while every label is below 32768, which covers typical datasets; the buffer switches to
     int32 the first time a larger label arrives), so about a third more images fit the budget: 133 instead of 100 of
-    the 144 sim3dwgpu training volumes on a 24 GB card. Gathers return int32 either way.
+    144 simulated training volumes on a 24 GB card. Gathers return int32 either way.
 
     Everything lives in two flat buffers that grow by doubling, so a batch gathers straight from them with
     per-crop base offsets. Images that would push the cache past ``budget_bytes`` (default: ``CACHE_FRACTION`` of
@@ -215,7 +217,9 @@ class GpuSourceCache:
         return [k for k in dict.fromkeys(keys) if k not in self.entries]
 
     def lookup(self, keys, X, Y, stats, nchan, dim, reach=None):
-        """One source record per crop. Images not cached yet are uploaded and cached if they fit the budget;
+        """One source record per crop.
+
+        Images not cached yet are uploaded and cached if they fit the budget;
         the others keep their host arrays (``('host', img, lbl, st, shape, fg, nv)``) and only the window a
         crop reads is uploaded per batch. Cached: ``('res', (img offset, lbl offset, shape, C, fg, nv, diam))``.
         Graph route: host records also carry the diameter and the reach words."""
@@ -706,21 +710,40 @@ def random_rotate_and_resize_batched(X, Y, scale_range=1., gamma_range=(.75, 2.5
     X, Y : list of ndarray
         Images ``(nchan, *spatial)`` (or ``(*spatial)`` with one channel) and labels ``(*spatial)``, one per crop.
         With a ``cache``, entries for images already cached may be None (and X, Y may be None if all are).
+    scale_range : float, default 1.
+        Range of the random scale of each axis, from 1/scale_range to scale_range.
+    gamma_range : tuple of float, default (.75, 2.5)
+        Range of the random gamma of each channel.
+    tyx : tuple of int, default (224, 224)
+        Size of the crops, one value per spatial dimension.
+    do_flip : bool, default True
+        Flip the crops at random.
+    rescale_factor : float or list of float, optional
+        Factor by which images are resized before the augmentation, one value or one per crop.
+    nchan : int, default 1
+        Number of image channels.
+    allow_blank_masks : bool, default False
+        If False, crops with blank labels are drawn again.
+    device : torch.device, optional
+        Device to run on, ``'cuda'`` if None.
     inds : list of hashable, optional
         Cache keys (dataset indices), one per crop. Required with ``cache``.
     stats : list of dict, optional
         ``augment_stats`` per crop, used when an image is uploaded; computed when missing.
     cache : GpuSourceCache, optional
         Keeps sources on the GPU across calls. Without it the batch's sources are uploaded for this call only.
-    max_redraw : int
+    max_redraw : int, default 100
         A batch still having blank crops after this many redraws raises ValueError (as the old depth limit).
-    reach_K, reach, reach_interp :
-        Graph route (2D): the reach window, one ``affinity_warp.build_reach`` array per crop (None where cached, like X and
-        Y), and "vote" or "nearest". A ``cache`` must have been made with the same ``reach_K``.
+    reach : list of ndarray, optional
+        Graph route (2D): one ``affinity_warp.build_reach`` array per crop (None where cached, like X and Y).
+    reach_K : int, optional
+        Graph route (2D): the reach window. A ``cache`` must have been made with the same ``reach_K``.
+    reach_interp : str, default 'vote'
+        Graph route (2D): ``'vote'`` or ``'nearest'``.
 
     Returns
     -------
-    Result(images, labels, scale, meta)
+    result : Result
         ``images`` float32 ``(N, nchan, *tyx)`` and ``labels`` float32 ``(N, *tyx)`` (integer values) on the
         device (graph route: ``labels`` is an ``affinity_warp.SourceBatch``, or a ``GraphSources`` if some images are not cached); ``scale`` is the mean scale as a 0-d device tensor (no host sync); ``meta`` is None.
     """

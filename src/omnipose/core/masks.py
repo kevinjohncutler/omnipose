@@ -1,3 +1,4 @@
+"""Mask reconstruction from the network output: compute_masks and the flow-following helpers."""
 from __future__ import annotations
 from .imports import *
 
@@ -28,23 +29,100 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                   connectivity=None, min_depth=1.5):
     """Compute masks using dynamics from dP, dist, and boundary outputs.
 
-    affinity_graph: array or tensor (optional)
+    Parameters
+    ----------
+    dP : ND array, float
+        predicted flow, one component per axis, ``(dim, *spatial)``
+    dist : ND array, float
+        predicted distance field, ``(*spatial)``
+    affinity_graph : array or tensor, optional
         links between neighboring pixels, used with affinity_seg instead of computing them from the flow. Either one
-        column per foreground pixel, (3^dim, number of pixels), in the order of coords if given and else of
-        np.nonzero(iscell), or one map per neighbor step, (3^dim, *image shape).
-
-    connectivity: int, 1 to dim (optional)
-        which converged pixels count as touching when they are grouped into masks, as in
-        skimage.measure.label: 1 joins only pixels that share an edge (2D) or a face (3D),
+        column per foreground pixel, ``(3^dim, number of pixels)``, in the order of coords if given and else of
+        np.nonzero(iscell), or one map per neighbor step, ``(3^dim, *image shape)``.
+    bd : ND array, optional
+        predicted boundary field
+    p : ND array, optional
+        final pixel positions; the flow is followed here when None
+    coords : tuple or 2D array, int, optional
+        coordinates of the foreground pixels, used when iscell is None and to order affinity_graph
+    iscell : ND array, bool, optional
+        foreground pixels; found from dist and mask_threshold when None
+    niter : int, optional
+        number of steps for which pixels follow the flow; set from the mean cell diameter when None
+    rescale_factor : float, default 1.0
+        factor by which the image was resized; the flow is divided by it (with suppress)
+    resize : tuple of int, optional
+        shape to resize the masks to
+    mask_threshold : float, default 0.0
+        pixels with a distance above this are foreground, along with connected pixels up to 1 below it
+    diam_threshold : float, default 12.
+        mean cell diameter in pixels at or below which cluster is turned on
+    flow_threshold : float, default 0.4
+        masks with a larger flow error are removed; 0 or None keeps all masks. Not used with do_3D.
+    interp : bool, default True
+        interpolate the flow between pixels; in 2D this applies only with suppress=False
+    cluster : bool, default False
+        group the final pixel positions by subpixel clustering
+    affinity_seg : bool, default False
+        build an affinity graph from the flow and get the masks from it (allows self-contact)
+    do_3D : bool, default False
+        set dim to 3 and skip the flow error check
+    min_size : int, optional
+        smallest mask to keep, in pixels; 3^dim when None
+    max_size : int, optional
+        largest mask to keep, in pixels; no limit when None
+    hole_size : float, optional
+        fill holes of up to this percentage of the smallest mask next to them; 3^(dim//2) when None
+    omni : bool, default True
+        use Omnipose mask reconstruction
+    calc_trace : bool, default False
+        also return the path of every pixel
+    verbose : bool, default False
+        log details and timing
+    use_gpu : bool, default False
+        run on the GPU
+    device : torch.device, optional
+        device to run on; picked from use_gpu when None
+    nclasses : int, default 2
+        number of prediction classes of the network
+    dim : int, default 2
+        number of spatial dimensions
+    eps : float, optional
+        neighbor distance for clustering; sqrt(2) when None
+    flow_factor : float, default 1
+        factor on the flow in 3D
+    debug : bool, default False
+        also return the labels as they were before filtering
+    override : bool, default False
+        use the Omnipose steps even with omni=False
+    suppress : bool, optional
+        damp the motion of pixels so that they settle; None turns it on with omni unless affinity_seg is set
+    despur : bool, default False
+        with affinity_seg in 2D, remove spurs from the affinity graph
+    connectivity : int, optional
+        which converged pixels count as touching when they are grouped into masks (1 to dim, as in
+        skimage.measure.label): 1 joins only pixels that share an edge (2D) or a face (3D),
         dim (the default, None) also joins diagonal neighbors.
-
-    min_depth: float (optional)
+    min_depth : float, default 1.5
         how deep, in pixels of the predicted distance field, pixels must get into their cell before they move at
         the speed of the predicted flow. Until then they move at full speed, using only the direction of the flow,
         so that pixels at a cell edge, where the flow is weak and noisy, do not stay there and join neighboring
         cells. 0 turns this off. Larger values merge fewer cells but cut more of them, mostly thin ones: 1.5 was the
         best balance on simulated 3D cells 6 to 10 pixels wide. Used only with suppress
         (the default) and not with affinity_seg, which compares displacements instead. None means the default.
+
+    Returns
+    -------
+    masks : ND array, int
+        labels, 0 = background, 1,2,...,N = mask labels
+    p : ND array, float
+        final pixel positions
+    tr : ND array or list
+        pixel paths, filled only with calc_trace
+    bounds : ND array
+        boundary map of the masks
+    affinity : ND array or list
+        with affinity_seg, the neighbor coordinates of each mask pixel followed by its links; empty otherwise
     """
     if min_depth is None:
         min_depth = 1.5
@@ -500,7 +578,7 @@ def _label_sparse(mask, connectivity):
 
 def get_masks(p, bd, dist, mask, inds, nclasses=2, cluster=False,
               diam_threshold=12., eps=None, min_samples=5, verbose=False, connectivity=None):
-    """Omnipose mask recontruction algorithm."""
+    """Omnipose mask reconstruction algorithm."""
     if nclasses > 1:
         dt = np.abs(dist[mask])
         d = dist_to_diam(dt, mask.ndim)
@@ -597,7 +675,11 @@ def get_masks(p, bd, dist, mask, inds, nclasses=2, cluster=False,
 
 def follow_flows(dP, dist, inds, niter=None, interp=True, use_gpu=True,
                  device=None, omni=True, suppress=False, calc_trace=False, verbose=False, min_depth=0):
-    """Define pixels and run dynamics to recover masks in 2D."""
+    """Run the flow dynamics (Euler integration) for the given pixels, in any dimension.
+
+    Returns the final pixel positions ``(dim, *spatial)``, the pixel coordinates ``inds``, and the pixel paths
+    (None unless calc_trace is set).
+    """
     if verbose:
         omnipose_logger.info(f'niter: {niter}, interp: {interp}, suppress: {suppress}, calc_trace: {calc_trace}')
 
@@ -691,35 +773,35 @@ def flow_error(maski, dP_net, coords=None, affinity_graph=None, use_gpu=True, de
 
 
 def get_masks_cp(p, iscell=None, rpad=20, flows=None, use_gpu=False, device=None):
-    """ create masks using pixel convergence after running dynamics
-    
-    Makes a histogram of final pixel locations p, initializes masks 
+    """Create masks using pixel convergence after running dynamics.
+
+    Makes a histogram of final pixel locations p, initializes masks
     at peaks of histogram and extends the masks from the peaks so that
-    they include all pixels with more than 2 final pixels p. Discards 
-    masks with flow errors greater than the threshold. 
+    they include all pixels with more than 2 final pixels p. Masks that
+    cover more than 40% of the image are removed.
 
     Parameters
-    ----------------
-    p: float32, 3D or 4D array
+    ----------
+    p : 3D or 4D array, float32
         final locations of each pixel after dynamics,
         size [axis x Ly x Lx] or [axis x Lz x Ly x Lx].
-    iscell: bool, 2D or 3D array
-        if iscell is not None, set pixels that are 
+    iscell : 2D or 3D array, bool, optional
+        if iscell is not None, set pixels that are
         iscell False to stay in their original location.
-    rpad: int (optional, default 20)
+    rpad : int, default 20
         histogram edge padding
-    flows: float, 3D or 4D array (optional, default None)
-        flows [axis x Ly x Lx] or [axis x Lz x Ly x Lx]. If flows
-        is not None, then masks with inconsistent flows are removed using 
-        `remove_bad_flow_masks`.
+    flows : 3D or 4D array, float, optional
+        not used here; masks with inconsistent flows are removed by remove_bad_flow_masks
+    use_gpu : bool, default False
+        not used
+    device : torch.device, optional
+        not used
 
     Returns
-    ---------------
-    M0: int, 2D or 3D array
-        masks with inconsistent flow masks removed, 
-        0=NO masks; 1,2,...=mask labels,
+    -------
+    M0 : 2D or 3D array, int
+        masks, 0=NO masks; 1,2,...=mask labels,
         size [Ly x Lx] or [Lz x Ly x Lx]
-    
     """
     pflows = []
     edges = []

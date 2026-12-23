@@ -38,8 +38,8 @@ class train_set(torch.utils.data.Dataset):
         Expected keys include ``dim``, ``nchan``, ``nclasses``, ``tyx``,
         ``scale_range``, ``omni``, ``affinity_field``, ``device``,
         ``allow_blank_masks``, ``do_rescale``, ``diam_train``, ``diam_mean``.
-        ``graph_aug`` (default False): augment the affinity graph instead of the labels
-        (2D; see ``core/affinity_warp.py``). The label route is used when it is off.
+        ``graph_aug`` (default False; ``OmniModel.train`` turns it on for 2D Omnipose models): augment
+        the affinity graph instead of the labels (2D; see ``core/affinity_warp.py``). The label route is used when it is off.
         ``graph_interp`` ("vote" default | "nearest"): how the graph is resampled
         (``affinity_warp.vote_sources``).
         ``graph_clean`` ("complete" default | "blocks" | "support" | "none" | "redecide" | "fg" | "graph"): what happens to the spurs

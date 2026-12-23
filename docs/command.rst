@@ -22,7 +22,7 @@ nucleus is blue and save the output as a png (the default ``--diameter 0``
 does not rescale the images; set ``--diameter`` to your cell diameter in
 pixels to rescale them to the model's 30 px):
 
-.. code-block:: 
+.. code-block:: bash
 
     omnipose --dir <img_dir> --pretrained_model cyto --nchan 2 --chan 2 --chan2 3 --save_png
 
@@ -35,10 +35,11 @@ To do the same segmentation as in
 save TIF masks (without ``--save_png``, no cp_output PNGs are made) to folders along with
 flows, run:
 
-.. code-block:: 
+.. code-block:: bash
 
-    omnipose --dir <img_dir> --use_gpu --pretrained_model bact_phase_omni \
-             --save_flows  --save_tif --in_folders 
+    omnipose --dir <img_dir> --use_gpu --pretrained_model bact_phase_affinity \
+             --mask_threshold -2 --flow_threshold 0 --cluster --affinity_seg --transparency \
+             --save_flows --save_tif --in_folders
 
 
 Rescaling for the ``*bact*`` models is disabled by default, but setting
@@ -46,15 +47,12 @@ a diameter with the ``--diameter`` flag will rescale relative to 30px
 (*e.g.* ``--diameter 15`` would double the image in x and y before
 running the network).
 
-.. warning::
-   The path given to ``--dir`` must be an absolute path.
-
 :header-2:`Recommendations`
 ---------------------------
 
 There are some optional settings you should consider:
 
-.. code-block:: 
+.. code-block:: bash
 
     --dir_above --in_folders --save_tif --save_flows --save_ncolor --no_npy 
 
@@ -63,8 +61,8 @@ The ``--no_npy`` command just gets rid of the ``.npy`` output that many
 users do not need. ``--save_tif``, as an alternative to
 ``--save_png``, does not save the four-panel plot output (that can take
 up a lot of space).
-I want a whole folder of easy-to-visualize segmentation results and
-``--save_flows`` when I want to debug them. These are also nice to have
+I use ``--save_png`` when I want a whole folder of easy-to-visualize segmentation
+results (the four-panel plots) and ``--save_flows`` when I want to debug them. These are also nice to have
 for making GIFs of cell growth, for example. ``--save_ncolor`` is handy
 for exporting :doc:`ncolor` masks that are easier to edit by hand -
 but it is the 1-channel version, no RGB colormap applied (which is what
@@ -72,21 +70,23 @@ you want for editing in Photoshop).
 
 Most of all, ``--in_folders`` is something I always use so that these
 various outputs do not clutter up the image directory (``/image01.png``,
-``/image01_cp_masks.tif``, ``/image01_flows.tif``\ …) and instead dumps all
+``/image01_cp_masks.tif``, ``/image01_flows.tif``, ``/image01_dP.tif``\ …) and instead dumps all
 the masks into a ``/masks`` folder, flows into ``/flows``, N-color masks
 into ``/ncolor_masks``, and the four-panel plots into ``/cp_output``. Without the
 ``--dir_above`` command, these are inside the image directory.
 ``--dir_above`` will put those folders one directory above, parallel to
 the image directory, which is what I like and what
-`SuperSegger <https://github.com/tlo-bot/supersegger-omnipose>`__
+`OmniSegger <https://github.com/tlo-bot/omnisegger>`__ (formerly SuperSegger-Omnipose)
 expects.
 
 ``--flow_threshold 0`` is a very good idea if you have a lot of large
 images and do not need that cleanup step. Settings like
 ``--mask_threshold 0.3`` (0 is the default) can also be relevant. The
-GUI will automatically generate the parameters you need to
-recapitulate your results in CLI (just in notebook formatting for now -
-you will need to format those parameters according to these examples).
+GUI has sliders for the same settings (niter, depth, mask, flow, min area, and
+rescale), so values you settle on there carry over to ``--niter``, ``--min_depth``,
+``--mask_threshold``, ``--flow_threshold``, ``--min_size``, and ``--rescale``. Note that
+the GUI starts from different values than the command line: a mask threshold of -2, a flow
+threshold of 0, and affinity segmentation (``--affinity_seg``).
 
 Other evaluation flags worth knowing: ``--affinity_seg`` (affinity segmentation),
 ``--cluster`` (DBSCAN clustering, reduces oversegmentation of thin features),
@@ -105,11 +105,12 @@ headless for remote use with ``omnipose --server --host 0.0.0.0 --port 8765``.
 :header-2:`All options`
 -----------------------
 
-You can print out the full list of features with ``omnipose -h``. There are a lot
+You can print out the full list of options with ``omnipose --train -h`` (plain
+``omnipose -h`` prints the options of the GUI launcher instead). There are a lot
 of them, but with Omnipose we organized them into categories. See
 :doc:`CLI <cli>` to browse a bit easier. As demonstrated above,
 ``input image arguments`` and ``output arguments`` are the most
 relevant. See
-`SuperSegger-Omnipose <https://github.com/tlo-bot/supersegger-omnipose>`__
+`OmniSegger <https://github.com/tlo-bot/omnisegger>`__
 for an example of how to use these options to integrate Omnipose as a
 segmentation backend.

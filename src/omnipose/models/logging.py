@@ -1,3 +1,4 @@
+"""Logger of the models subpackage."""
 import logging
 
 from ..logger import TqdmToLogger

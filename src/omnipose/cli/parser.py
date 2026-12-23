@@ -42,9 +42,9 @@ def get_arg_parser():
                             help="network for a new model. Default: eq-unet (rotation- and flip-equivariant) in 3D, unet in 2D. "
                                  "Saved models load with their own network.")
     model_args.add_argument("--nclasses", default=2, type=int,
-                            help="number of abstract prediction classes (2 = distance + flow, 3 = + boundary)")
+                            help="number of abstract prediction classes (2 = distance + flow, 3 = + boundary). Default: %(default)s")
     model_args.add_argument("--nchan", default=1, type=int,
-                            help="number of channels on which model is trained")
+                            help="number of channels on which model is trained. Default: %(default)s")
     model_args.add_argument("--kernel_size", default=2, type=int,
                             help="kernel size for maskpool. Starts at 2, higher means more aggressive downsampling (currently has no effect).")
     model_args.add_argument("--scale_factor", default=2, type=int,
@@ -52,7 +52,7 @@ def get_arg_parser():
     model_args.add_argument("--dilation", default=1, type=int,
                             help="dilation for convolutions in model (currently has no effect)")
     model_args.add_argument("--nsample", default=4, type=int,
-                            help="number of up or down sampling layers in model")
+                            help="number of up or down sampling layers in model. Default: %(default)s")
     model_args.add_argument("--logits", action="store_true",
                             help="use logits for all prediction classes")
     model_args.add_argument("--omni", dest="omni", action="store_true",
@@ -70,11 +70,11 @@ def get_arg_parser():
                                 help=("Euler integration 1/t suppression reduces oversegmentation but can give "
                                       "undersegmentation in 3D; this flag disables it."))
     algorithm_args.add_argument("--fast_mode", action="store_true",
-                                help="make code run faster by turning off 4 network averaging and resampling")
+                                help="same as --no_resample (Omnipose models do not use network averaging)")
     algorithm_args.add_argument("--no_resample", action="store_true",
-                                help="disable dynamics on full image (makes algorithm faster for images with large diameters)")
+                                help="run dynamics at the rescaled size (faster for images with large diameters); masks are returned at that size")
     algorithm_args.add_argument("--no_net_avg", action="store_true",
-                                help="make code run faster by only running 1 network")
+                                help="run 1 network instead of averaging 4 (only for the Cellpose models cyto, nuclei, and cyto2 with --no_omni)")
     algorithm_args.add_argument("--no_interp", action="store_true",
                                 help="do not interpolate when running dynamics (was default)")
     algorithm_args.add_argument("--do_3D", action="store_true",
@@ -84,7 +84,7 @@ def get_arg_parser():
     algorithm_args.add_argument("--rescale", required=False, default=None, type=float,
                                 help="image rescaling factor (r = model diameter / diameter; r > 1 upsamples)")
     algorithm_args.add_argument("--stitch_threshold", required=False, default=0.0, type=float,
-                                help="compute masks in 2D then stitch together masks with IoU >= stitch_threshold across planes (not yet passed to eval by the CLI)")
+                                help="compute masks in 2D then stitch together masks with IoU >= stitch_threshold across planes (not yet passed to eval by the CLI). Default: %(default)s")
     algorithm_args.add_argument("--flow_threshold", default=0.4, type=float,
                                 help="flow error threshold, 0 turns off this optional QC step. Default: %(default)s")
     algorithm_args.add_argument("--mask_threshold", default=0, type=float,
@@ -99,13 +99,13 @@ def get_arg_parser():
                                 help="which converged pixels join into one mask: 1 = edge (2D) or face (3D) neighbors only, "
                                      "the number of dimensions = diagonal neighbors too (default)")
     algorithm_args.add_argument("--anisotropy", required=False, default=1.0, type=float,
-                                help="anisotropy of volume in 3D")
+                                help="anisotropy of volume in 3D (only with --do_3D). Default: %(default)s")
     algorithm_args.add_argument("--diam_threshold", required=False, default=12.0, type=float,
                                 help="cell diameter threshold for upscaling before mask reconstruction, default 12")
     algorithm_args.add_argument("--exclude_on_edges", action="store_true",
                                 help="discard masks which touch edges of image")
     algorithm_args.add_argument("--min_size", default=15, type=float,
-                                help="minimum size for masks, helps if small debris is labeled")
+                                help="minimum size for masks, helps if small debris is labeled. Default: %(default)s")
     algorithm_args.add_argument("--max_size", default=None, type=float,
                                 help="maximum size for masks, helps if background patches are labeled")
 
@@ -177,8 +177,8 @@ def get_arg_parser():
                                help="Run each training step's forward, loss, and backward as a CUDA graph (NVIDIA "
                                     "GPUs), captured once per input shape. Helps most on short steps (2D, --amp).")
     training_args.add_argument("--compile", action=argparse.BooleanOptionalAction, default=None,
-                               help="Run the network through torch.compile while training. On by default for long runs: "
-                                    "5000 steps in 2D on NVIDIA GPUs, 1000 on a Mac. Off in 3D on NVIDIA.")
+                               help="Run the network through torch.compile while training. Default: on a Mac, on for runs of at least "
+                                    "1000 steps; on NVIDIA GPUs, timed for runs of about 20 minutes or more and used if faster.")
     training_args.add_argument("--ndtorch", action=argparse.BooleanOptionalAction, default=None,
                                help="Train with ndtorch's Metal and Triton kernels in place of PyTorch's layers. On by "
                                     "default when ndtorch is installed; --no-ndtorch switches it off.")
@@ -202,13 +202,13 @@ def get_arg_parser():
                                     "(2D only); --no-graph_aug augments labels + links.")
     training_args.add_argument("--graph_interp", default="vote", choices=["vote", "nearest"],
                                help="With --graph_aug: how the graph is resampled. vote: coverage vote over the four "
-                                    "source pixels around each sample point; nearest: nearest neighbor.")
+                                    "source pixels around each sample point; nearest: nearest neighbor. Default: %(default)s")
     training_args.add_argument("--graph_clean", default="complete", choices=["complete", "blocks", "support", "none", "redecide", "fg", "graph"],
                                help="With --graph_aug: how spurs of the warped graph are handled. complete: spurs and one-pixel bridges are "
                                     "completed where the original supports it and erased where safe; blocks: the result is built from fully "
                                     "connected 2 x 2 blocks (no spur possible); support: the mask pipeline's support rule; none: "
                                     "left alone; redecide, fg, graph: earlier variants, "
-                                    "kept for comparison.")
+                                    "kept for comparison. Default: %(default)s")
 
     # settings for CPU vs GPU
     hardware_args = parser.add_argument_group("hardware arguments")

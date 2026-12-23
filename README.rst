@@ -38,11 +38,11 @@ custom-built web viewer (FastAPI server + browser frontend, wrapped in
 ``pywebview`` for desktop), not a fork of the Cellpose Qt GUI. The
 segmentation panel exposes Omnipose-specific controls and the
 `ncolor <https://github.com/kevinjohncutler/ncolor>`__ label representation
-(default; toggle off to save standard mask labels).
+for display (on by default).
 
 The same server can run headless for remote use:
 
-::
+.. code-block:: bash
 
    omnipose --server --host 0.0.0.0 --port 8765
 
@@ -60,7 +60,7 @@ The short version:
 1. Install pyenv for your platform.
 2. Install a recent Python and set it as the global default:
 
-   ::
+   .. code-block:: bash
 
       pyenv install 3.12.10
       pyenv global  3.12.10
@@ -69,15 +69,15 @@ The short version:
    latest PyPI release, 1.1.4, from the 1.x series. These docs describe
    2.0, so install the development version from GitHub:
 
-   ::
+   .. code-block:: bash
 
-      git clone https://github.com/kevinjohncutler/omnipose.git
+      git clone --branch dev https://github.com/kevinjohncutler/omnipose.git
       cd omnipose
       pip install -e .
 
 4. For the desktop GUI, add the ``[gui]`` extras:
 
-   ::
+   .. code-block:: bash
 
       pip install -e ".[gui]"
 
@@ -96,7 +96,7 @@ installed transparently as a dependency.
 .. warning::
    If you previously installed Omnipose, please run
 
-   .. code-block::
+   .. code-block:: bash
 
       pip uninstall omnipose && pip cache remove omnipose
 
@@ -148,7 +148,7 @@ Omnipose runs on CPU on macOS, Windows, and Linux, and on GPU via:
 - **NVIDIA CUDA** (Linux, Windows): install the CUDA-enabled PyTorch
   wheel from the
   `official PyTorch selector <https://pytorch.org/get-started/locally/>`__
-  *before* ``pip install omnipose``. Omnipose pins ``torch>=1.10`` only,
+  *before* you install Omnipose (step 3 above). Omnipose pins ``torch>=1.10`` only,
   so any compatible build is fine. Older drivers may be limited to older
   CUDA / PyTorch combinations (see
   `previous PyTorch versions <https://pytorch.org/get-started/previous-versions/>`__).
@@ -183,14 +183,20 @@ be divisible by 8; the default 3D crop is ``128,128,128``). The command used
 in the paper on the *Arabidopsis thaliana* lateral root primordia
 dataset was:
 
-::
+.. code-block:: bash
 
    omnipose --use_gpu --train --dir <path> --mask_filter _masks \
             --n_epochs 4000 --pretrained_model None --learning_rate 0.1 --save_every 50 \
             --save_each  --verbose --look_one_level_down --all_channels --dim 3 \
             --batch_size 4 --diameter 0 --nclasses 3
 
-In 2.0, dynamic loss balancing is on by default, so the legacy
+In 2.0, new 3D models use a rotation- and flip-equivariant U-Net by
+default (``--arch eq-unet``), which merged far fewer touching cells in our
+tests on simulated volumes. To train the network from the paper instead,
+add ``--arch unet`` to the command above. Mixed precision is also on by
+default in 3D on NVIDIA GPUs; ``--no-amp`` turns it off.
+
+In 2.0, dynamic loss balancing is always on, so the legacy
 ``--RAdam`` flag is no longer recommended (standard SGD converges faster
 on bacterial phase data with the new loss).
 

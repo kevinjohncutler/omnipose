@@ -46,6 +46,26 @@ h1#_top, .sl-markdown-content :is(h1, h2, h3, h4, h5) { font-weight: 700; }
 	white-space: pre-wrap; overflow-wrap: anywhere; }
 /* API names are headings, not inline code: no border box */
 .sl-markdown-content .pyd-heading code, .sl-markdown-content .pyd-summary-table code { border: 0; }
+/* long names and types wrap instead of widening the page */
+.sl-markdown-content :is(.pyd-heading, .pyd-value-name, .pyd-value-type, .pyd-provenance) { overflow-wrap: anywhere; }
+.sl-markdown-content :is(.pyd-heading, .pyd-provenance) code, .sl-markdown-content .pyd-value-type { white-space: normal; }
+.sl-markdown-content .pyd-heading code { display: inline; }
+.pyd-values dt:empty { display: none; }
+
+/* a table wider than the page scrolls inside itself; a shadow marks the side that hides more of it */
+.sl-markdown-content table:not([class]) {
+	--edge: color-mix(in srgb, var(--sl-color-white) 35%, transparent);
+	background:
+		linear-gradient(to right, var(--sl-color-bg) 30%, transparent) left / 2.5rem 100% no-repeat local,
+		linear-gradient(to left, var(--sl-color-bg) 30%, transparent) right / 2.5rem 100% no-repeat local,
+		radial-gradient(farthest-side at 0 50%, var(--edge), transparent) left / 1rem 100% no-repeat,
+		radial-gradient(farthest-side at 100% 50%, var(--edge), transparent) right / 1rem 100% no-repeat; }
+@media (max-width: 50rem) {
+	.sl-markdown-content table:not([class]) :is(th, td) { padding-inline: 0.5rem; }
+	.sl-markdown-content table:not([class]) :is(th, td):first-child { padding-inline-start: 0; }
+	/* phone menu: groups inside a section at the same size as the links next to them */
+	.sidebar-content .top-level ul details > summary .group-label .large { font-size: var(--sl-text-base); }
+}
 
 /* Previous / next at the bottom of a page: Furo style. A hairline rule, a small gray label, the page
    title as plain text, no box or shadow. */
@@ -115,9 +135,10 @@ h1#_top, .sl-markdown-content :is(h1, h2, h3, h4, h5) { font-weight: 700; }
 details.nb-hide .nb-expanded, details.nb-hide[open] > summary .nb-collapsed { display: none; }
 details.nb-hide[open] > summary .nb-expanded { display: inline; }
 
-/* command-line reference (sphinx-argparse): each flag, then its help indented below it */
+/* command-line reference (sphinx-argparse) and definition lists: each flag, then its help indented below it */
 .sl-markdown-content dl.cli-args dt { font-weight: 400; margin-top: 0.75rem; }
 .sl-markdown-content dl.cli-args dd { margin-inline-start: 1.5rem; margin-top: 0.25rem; }
+.sl-markdown-content dl.cli-args dt > p { margin: 0; }
 
 /* Log output saved in the notebooks uses fixed colors picked for a dark background; darken them on white (and lighten purple on black). */
 :root[data-theme='light'] .nb-html [style*='color: #cccccc'],
@@ -129,3 +150,8 @@ details.nb-hide[open] > summary .nb-expanded { display: inline; }
 :root[data-theme='light'] .nb-html [style*='color: #00ff00'] { color: #0b7a0b !important; }
 :root[data-theme='light'] .nb-html [style*='color: #ff0000'] { color: #d00000 !important; }
 :root[data-theme='dark'] .nb-html [style*='color: #800080'] { color: #d070d0 !important; }
+
+/* parameter tables: long types and inline code wrap, so the description column always fits */
+.sl-markdown-content .pyd-params :is(.pyd-param-type, .pyd-param-description) code { white-space: normal; overflow-wrap: anywhere; }
+.sl-markdown-content .pyd-params .pyd-param-type { min-width: 7rem; max-width: 13rem; }
+.sl-markdown-content .pyd-params .pyd-param-default code { white-space: normal; }

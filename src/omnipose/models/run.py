@@ -1,9 +1,10 @@
+"""Network inference: run the network on whole images, tiles, or orthogonal planes."""
 from .imports import *
 
 
 # formerly named network
 def run_network(self, x, return_conv=False, to_numpy=True):
-    """convert imgs to torch and run network model and return numpy"""
+    """Convert imgs to torch, run the network, and return its output and style, as numpy arrays by default."""
     X = self._to_device(x)
     self.net.eval()
     with torch.no_grad():
@@ -158,7 +159,7 @@ def _run_nets(self, img, net_avg=True, augment=False, tile=False, normalize=True
     augment: bool (optional, default False)
         tiles image with overlapping tiles and flips overlapped regions to augment
 
-    tile: bool (optional, default True)
+    tile: bool (optional, default False)
         tiles image to ensure GPU memory usage limited (recommended)
 
     tile_overlap: float (optional, default 0.1)
@@ -234,9 +235,6 @@ def _run_net(self, imgs,
     --------------
 
     imgs: array [Ly x Lx x nchan] or [Lz x Ly x Lx x nchan]
-
-    rsz: float (optional, default 1.0)
-        resize coefficient(s) for image
 
     augment: bool (optional, default False)
         tiles image with overlapping tiles and flips overlapped regions to augment

@@ -1,5 +1,6 @@
-"""The heavy steps of the graph augmentation (core/affinity_warp.py) as single Triton kernels, for NVIDIA GPUs and,
-translated to Metal by metal_kernels.py, Apple GPUs.
+"""The heavy steps of the graph augmentation (core/affinity_warp.py) as single Triton kernels.
+
+They run on NVIDIA GPUs and, translated to Metal by metal_kernels.py, on Apple GPUs.
 
 The torch versions build a shifted copy of the batch for every neighbor they look at, several dozen per step. These kernels
 read each pixel's neighbors directly. Every function here replaces the torch function named in its docstring and gives the

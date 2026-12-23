@@ -1,5 +1,4 @@
-"""Mask reconstruction, flow following, eikonal solver, affinity, and loss.
-The Omnipose-specific algorithms — Layer 2."""
+"""Mask reconstruction, flow following, eikonal solver, affinity, and loss: the Omnipose algorithms (Layer 2)."""
 
 from ..pkg import enable_submodules
 

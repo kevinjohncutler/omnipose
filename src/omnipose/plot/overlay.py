@@ -1,3 +1,4 @@
+"""Outline overlays of masks on images."""
 from .imports import *
 import ncolor
 from skimage import color

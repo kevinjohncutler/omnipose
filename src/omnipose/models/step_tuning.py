@@ -144,8 +144,9 @@ def _fastest(timed, candidates):
 
 
 def choose(net, shape, autocast, device, steps, channels_last=None, compile=None, can_compile=True, measure=True):
-    """The fastest (compile, channels_last) for ``steps`` training steps on input of ``shape`` (batch, channels, *spatial), or None
-    when nothing was measured. ``channels_last`` / ``compile``: True or False keeps the caller's choice, None leaves it open."""
+    """The fastest (compile, channels_last) for a training run, or None when nothing was measured.
+
+    The run has ``steps`` steps on input of ``shape`` ``(batch, channels, *spatial)``. ``channels_last`` / ``compile``: True or False keeps the caller's choice, None leaves it open."""
     if os.environ.get("OMNIPOSE_STEP_TUNING", "1") == "0" or steps < ORDER_STEPS or (channels_last is not None and compile is not None):
         return None
     orders = (False, True) if channels_last is None else (bool(channels_last),)

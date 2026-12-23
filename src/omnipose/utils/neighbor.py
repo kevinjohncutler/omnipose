@@ -1,3 +1,4 @@
+"""Neighbor steps and neighbor coordinates of pixels."""
 from .imports import *
 
 
@@ -42,8 +43,9 @@ def precompute_valid_mask(shape, steps, device=None):
 
 from collections import defaultdict
 def get_supporting_inds(steps):
-    """
-    For each step 'v', find all pairs (i, j) such that steps[i] + steps[j] == steps[v],
+    """For each step, get all pairs of steps that add up to it.
+
+    For step 'v', these are the pairs (i, j) such that steps[i] + steps[j] == steps[v],
     excluding the center index.
 
     Steps shape: (S, d), with a 'center_index' = S//2 by default.

@@ -1,3 +1,4 @@
+"""Training targets: flow fields and distance fields computed from label masks."""
 from __future__ import annotations
 
 from .imports import *
@@ -81,34 +82,35 @@ def _extend_centers_torch_grid(clabels_gpu: torch.Tensor,
 
 def labels_to_flows(labels, links=None, use_gpu=False, device=None,
                     omni=True, dim=2):
-    """ Convert labels (list of masks or flows) to flows for training model.
+    """Convert labels (list of masks or flows) to flows for training model.
 
     Parameters
-    --------------
-    labels: list of ND-arrays
+    ----------
+    labels : list of ND arrays
         labels[k] must be 2D or 3D masks. Precomputed flows are not supported.
-    links: list of label links
+    links : list, optional
+        links between label pairs, one entry per image (None for an image without links).
         These lists of label pairs define which labels are "linked",
         i.e. should be treated as part of the same object. This is how
-        Omnipose handles internal/self-contact boundaries during training. 
-    use_gpu: bool
-        flag to use GPU for speedup. Note that Omnipose fixes some bugs that caused the Cellpose GPU 
-        implementation to have different behavior compared to the Cellpose CPU implementation. 
-    device: torch device
+        Omnipose handles internal/self-contact boundaries during training.
+    use_gpu : bool, default False
+        flag to use GPU for speedup. Note that Omnipose fixes some bugs that caused the Cellpose GPU
+        implementation to have different behavior compared to the Cellpose CPU implementation.
+    device : torch.device, optional
         what compute hardware to use to run the code (GPU VS CPU)
-    omni: bool
+    omni : bool, default True
         flag to generate Omnipose flows instead of Cellpose flows
-    dim: int
+    dim : int, default 2
         integer representing the intrinsic dimensionality of the data. This allows users to generate 3D flows
-        for volumes. Some dependencies will need to be to be extended to allow for 4D, but the image and label
-        loading is generalized to ND. 
+        for volumes. Some dependencies will need to be extended to allow for 4D, but the image and label
+        loading is generalized to ND.
 
     Returns
-    --------------
-    flows: list of [4 x Ly x Lx] arrays
-        flows[k][0] is labels[k], flows[k][1] is cell distance transform, flows[k][2:2+dim] are the 
-        (T)YX flow components, and flows[k][-1] is heat distribution / distance field
-
+    -------
+    flows : list of ND arrays
+        one ``(3 + dim, *spatial)`` array per image: flows[k][0] is labels[k], flows[k][1] is cell distance
+        transform, flows[k][2:2+dim] are the (T)YX flow components, and flows[k][-1] is heat distribution /
+        distance field. With omni=False, ``(2 + dim, *spatial)``: labels, foreground, and flow components.
     """
     
     nimg = len(labels)
@@ -142,46 +144,56 @@ def labels_to_flows(labels, links=None, use_gpu=False, device=None,
 
 def masks_to_flows(masks, affinity_graph=None, dists=None, coords=None, links=None, use_gpu=True, device=None, 
                    omni=True, dim=2, normalize=False, n_iter=None, verbose=False):
-    """Convert masks to flows. 
-    
-    First, we find the scalar field. In Omnipose, this is the distance field. In Cellpose, 
-    this is diffusion from center pixel. 
-    Center of masks where diffusion starts is defined to be the 
-    closest pixel to the median of all pixels that is inside the 
+    """Convert masks to flows.
+
+    First, we find the scalar field. In Omnipose, this is the distance field. In Cellpose,
+    this is diffusion from center pixel.
+    Center of masks where diffusion starts is defined to be the
+    closest pixel to the median of all pixels that is inside the
     mask.
-    
-    The flow components are then found as the gradient of the scalar field. 
+
+    The flow components are then found as the gradient of the scalar field.
 
     Parameters
-    -------------
-    masks: int, ND array
-        labeled masks, 0 = background, 1,2,...,N = mask labels   
-    dists: ND array, float
-        array of (nonnegative) distance field values
-    affinity_graph: ND array, bool
+    ----------
+    masks : ND array, int
+        labeled masks, 0 = background, 1,2,...,N = mask labels
+    affinity_graph : ND array, bool, optional
         hypervoxel affinity array, alternative to providing overseg labels and links
-        the most general way to compute flows, and can represent internal boundaries 
-    links: list of label links
-        list of tuples used for treating label pairs as the same  
-    use_gpu: bool
-        flag to use GPU for speedup. Note that Omnipose fixes some bugs that caused the Cellpose GPU implementation
-        to have different behavior compared to the Cellpose CPU implementation. 
-    device: torch device
+        the most general way to compute flows, and can represent internal boundaries
+    dists : ND array, float, optional
+        array of (nonnegative) distance field values
+    coords : tuple of arrays, optional
+        coordinates of the foreground pixels; ``np.nonzero(masks)`` when None
+    links : list, optional
+        list of label pairs to treat as the same label
+    use_gpu : bool, default True
+        flag to use GPU for speedup. Note that Omnipose fixes some bugs that caused the Cellpose GPU
+        implementation to have different behavior compared to the Cellpose CPU implementation.
+    device : torch.device, optional
         what compute hardware to use to run the code (GPU VS CPU)
-    omni: bool
+    omni : bool, default True
         flag to generate Omnipose flows instead of Cellpose flows
-    dim: int
+    dim : int, default 2
         dimensionality of image data
+    normalize : bool, default False
+        normalize the flow vectors
+    n_iter : int, optional
+        number of solver iterations; set from the distance field when None
+    verbose : bool, default False
+        print extra information
 
     Returns
-    -------------
-    mu: float, 3D or 4D array 
-        flows in Y = mu[-2], flows in X = mu[-1].
-        if masks are 3D, flows in Z = mu[0].
-    mu_c: float, 2D or 3D array
-        for each pixel, the distance to the center of the mask 
-        in which it resides 
+    -------
+    result : Result
+        Named result that also unpacks as five values, in this order:
 
+        - ``masks``: the label matrix (reformatted with ``ncolor.format_labels`` when no dists and no links are given)
+        - ``dists``: distance field, same shape as masks
+        - ``boundaries``: boundary map, same shape as masks
+        - ``T``: the scalar field whose gradient gives the flow
+        - ``mu``: the flow, one component per axis: flows in Y = mu[-2], flows in X = mu[-1], and for 3D
+          masks flows in Z = mu[0]
     """
     if links is not None and dists is not None: # pragma: no cover
         core_logger.warning("Your dists are probably wrong...")
@@ -260,9 +272,11 @@ def masks_to_flows(masks, affinity_graph=None, dists=None, coords=None, links=No
 # @torch.no_grad() 
 
 def flows_from_concatenated_gpu(clabels_gpu, nsample, dL, dim, links=None, n_iter=None, verbose=False):
-    """The GPU part of masks_to_flows_batch: affinity, boundaries, distance (eikonal), and flows of the
-    batch's crops stacked along the first axis (concatenate_labels), all on the GPU. Fixed shapes and no
-    host syncs, so it can be captured in a CUDA graph (data.train._GraphedFlows). Returns (boundaries, T, mu)."""
+    """The GPU part of masks_to_flows_batch: affinity, boundaries, distance (eikonal), and flows.
+
+    Takes the batch's crops stacked along the first axis (concatenate_labels), all on the GPU. Fixed shapes and no
+    host syncs, so it can be captured in a CUDA graph (data.train._GraphedFlows). Returns (boundaries, T, mu).
+    """
     # Bypasses masks_to_affinity (~50 ms) + get_neighbors (~32 ms) via clamped torch.roll.
     steps_np, _, _, _, _ = utils.kernel_setup(dim)
     # Seam rows between concatenated tiles: CPU get_neighbors applies
@@ -285,17 +299,42 @@ def masks_to_flows_batch(batch, links=None, device=torch.device('cpu'),
                          omni=True, dim=2, normalize=False,
                          affinity_field=False, initialize=False, n_iter=None,
                          verbose=False, use_grid=True):
-    """
-    Batch process flows. This includes padding with reflection to not have weird cutoff flows.
-    
+    """Batch process flows, with the images of the batch concatenated along the first axis.
+
     Parameters
-    -------------
-    batch: list, NDarray
-        list of masks all of shape tyx
-        
+    ----------
+    batch : ND array, int
+        masks, ``(nsample, *tyx)``
+    links : list, optional
+        list of label pairs per image, or None for an image without links
+    device : torch.device, default torch.device('cpu')
+        device to compute on
+    omni : bool, default True
+        flag to generate Omnipose flows instead of Cellpose flows
+    dim : int, default 2
+        number of spatial dimensions
+    normalize : bool, default False
+        normalize the flow vectors (not applied by the full-grid GPU solver)
+    affinity_field : bool, default False
+        experimental: use the number of links of each pixel as the scalar field
+    initialize : bool, default False
+        start the solver from the distance transform of the masks (not applied by the full-grid GPU solver)
+    n_iter : int, optional
+        number of solver iterations; 50 when None
+    verbose : bool, default False
+        print extra information
+    use_grid : bool, default True
+        use the full-grid GPU solver where it applies (GPU, omni, and no affinity_field)
+
     Returns
-    -------------
-    concatenated labels, links, etc. and slices to extract them 
+    -------
+    result : Result
+        Named result with the fields
+
+        - ``labels``, ``boundaries``, ``T``, and ``mu``: concatenated labels, boundaries, scalar field, and flow
+        - ``slices``: one tuple of slices per image, to extract it from the concatenated arrays
+        - ``links``: the links of all images, shifted to the concatenated labels
+        - ``coords`` and ``affinity_graph``: foreground coordinates and links (None from the full-grid GPU solver)
     """   
     
     # add an if statement to catch the case where all labels are empty 
@@ -405,8 +444,9 @@ def concatenate_labels(masks: np.ndarray, links: list, nsample: int,
 
 
 def concatenate_labels_to_device(masks, links=None, device=torch.device('cpu')):
-    """``concatenate_labels`` followed by ``astype(np.int32)`` and the upload, with the relabeling done on
-    ``device``: the raw crops go up in their own dtype (pinned, non_blocking on CUDA), then each crop's
+    """``concatenate_labels`` and the upload, with the relabeling done on ``device``.
+
+    Replaces ``concatenate_labels``, ``astype(np.int32)``, and the upload: the raw crops go up in their own dtype (pinned, non_blocking on CUDA), then each crop's
     nonzero labels are shifted by the summed label maxima of the crops before it (background stays 0).
     Labels and links are identical to the CPU route, including the int64 cast (float labels truncate
     toward zero) and the int32 wrap. No host sync unless some crop has links (the shifts are then read
@@ -480,30 +520,47 @@ def masks_to_flows_torch(masks, affinity_graph, coords=None, dists=None, device=
                          return_flows=True, edges=None, initialize=False, verbose=False):
     """Convert ND masks to flows.
 
-    Omnipose find distance field, Cellpose uses diffusion from center of mass.
+    Omnipose uses the distance field, Cellpose uses diffusion from center of mass.
 
     Parameters
-    -------------
-    masks: int, ND array
-        labelled masks, 0 = background, 1,2,...,N = mask labels
-    dists: ND array, float
-        array of (nonnegative) distance field values
-    device: torch device
+    ----------
+    masks : ND array, int
+        labeled masks, 0 = background, 1,2,...,N = mask labels
+    affinity_graph : ND array, bool
+        links between neighboring pixels, ``(3^D, number of foreground pixels)``
+    coords : tuple of arrays, optional
+        coordinates of the foreground pixels, in the order of ``affinity_graph``
+    dists : ND array, float, optional
+        array of (nonnegative) distance field values, used to set the number of iterations
+    device : torch.device, default torch.device('cpu')
         what compute hardware to use to run the code (GPU VS CPU)
-    omni: bool
+    omni : bool, default True
         flag to generate Omnipose flows instead of Cellpose flows
-    n_iter: int
+    affinity_field : bool, default False
+        experimental: use the number of links of each pixel as the scalar field
+    normalize : bool, default False
+        normalize the flow vectors
+    n_iter : int, optional
         override number of iterations
+    weight : float, default 1
+        not used
+    return_flows : bool, default True
+        if False, return only the scalar field, as a tuple of one tensor
+    edges : list of arrays, optional
+        positions along each axis that links cannot cross, such as seams between concatenated images
+    initialize : bool, default False
+        start the solver from the distance transform of the masks
+    verbose : bool, default False
+        print extra information
 
     Returns
-    -------------
-    mu: float, 3D or 4D array
-        flows in Y = mu[-2], flows in X = mu[-1].
-        if masks are 3D, flows in Z or T = mu[0].
-    dist: float, 2D or 3D array
+    -------
+    T : torch.Tensor
         scalar field representing temperature distribution (Cellpose)
         or the distance field (Omnipose)
-
+    mu : torch.Tensor
+        flows in Y = mu[-2], flows in X = mu[-1].
+        if masks are 3D, flows in Z or T = mu[0].
     """
     if np.any(masks):
         # the padding here is different than the padding added in masks_to_flows(); 
@@ -558,7 +615,7 @@ def masks_to_flows_torch(masks, affinity_graph, coords=None, dists=None, device=
     
 
 def get_links(masks,labels,bd,connectivity=1):   # pragma: no cover
-    """ Generate label links based on oversegmented masks and boundary field."""
+    """Generate label links based on oversegmented masks and boundary field."""
     # Helper function. Might be unecessary now with the boundary_to_affinity function, which should be better. 
     # No, I still use it for multilabel data. 
     d = labels.ndim
@@ -609,7 +666,7 @@ def _extend_centers_torch(masks, centers, affinity_graph, coords=None, n_iter=20
     -------------
 
     masks: int, 2D or 3D array
-        labelled masks 0=NO masks; 1,2,...=mask labels
+        labeled masks 0=NO masks; 1,2,...=mask labels
     centers: int, 2D or 3D array
         array of center coordinates [[y0,x0],[x1,y1],...] or [[t0,y0,x0],...]
     n_iter: int
