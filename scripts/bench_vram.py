@@ -230,7 +230,7 @@ def sec_post(res, shapes):
     core.compute_masks = wrap(core.compute_masks, "compute_masks")
 
     model = models.OmniModel(gpu=True, pretrained_model=False, model_type=None,
-                             dim=3, nclasses=2, nchan=1)
+                             dim=3, nclasses=2, nchan=1, arch='unet')
     real_net = model.net
     base_kw = dict(channels=None, mask_threshold=0, flow_threshold=0, omni=True, resample=True,
                    tile=False, niter=None, augment=False, show_progress=False, normalize=False)

@@ -177,6 +177,20 @@ def test_omnimodel_builds_saves_and_reloads_eq_unet(tmp_path):
     assert plain.arch == 'unet' and not isinstance(plain.net, EquivariantUnetND)
 
 
+def test_new_3d_models_are_equivariant_and_saved_unets_still_load(tmp_path):
+    from omnipose import models
+    kw = dict(gpu=False, nclasses=2, nchan=1, dim=3, omni=True)
+    m = models.OmniModel(pretrained_model=False, **kw)
+    assert m.arch == 'eq-unet' and m.group == 'd4z2'
+    assert models.OmniModel(pretrained_model=False, dropout=True, **kw).arch == 'unet'      # only UnetND has dropout
+    plain = models.OmniModel(pretrained_model=False, arch='unet', **kw)
+    p = str(tmp_path / 'plain3d.pth')
+    plain.net.save_model(p)
+    loaded = models.OmniModel(pretrained_model=p, **kw)                                      # no architecture header
+    assert loaded.arch == 'unet' and not isinstance(loaded.net, EquivariantUnetND)
+    assert all(torch.equal(a, b) for a, b in zip(plain.net.state_dict().values(), loaded.net.state_dict().values()))
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA kernels')
 @pytest.mark.parametrize('ndim', [4, 5])
 def test_tied_batchnorm_cuda_matches_reference(ndim):

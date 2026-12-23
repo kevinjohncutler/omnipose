@@ -104,10 +104,10 @@ THRESH = np.round(np.arange(0.5, 1.0, 0.05), 2)
 
 # Ablations of the shipped UnetND itself (to find which ingredient matters)
 UNET_VARIANTS = {
-    "unet": {},
-    "unet-nostyle": dict(style_on=False),
-    "unet-nores": dict(residual_on=False),
-    "unet-zeropad": {},
+    "unet": dict(arch="unet"),
+    "unet-nostyle": dict(arch="unet", style_on=False),
+    "unet-nores": dict(arch="unet", residual_on=False),
+    "unet-zeropad": dict(arch="unet"),
     # symmetry-equivariant U-Net (networks/equivariant.py); width: same-channels, between (2x), same-params
     **{f"eq-{g}{suffix}": dict(arch="eq-unet", group=g, eq_width=w)
        for g in ("d4", "d4z2", "flips")

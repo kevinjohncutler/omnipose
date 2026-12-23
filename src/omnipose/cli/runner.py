@@ -81,6 +81,7 @@ def _resolve_model(args, device, norm_type: str):
         device=device,
         pretrained_model=args.pretrained_model,
         use_torch=True,
+        arch=args.arch,
         omni=args.omni,
         net_avg=False,
         nclasses=args.nclasses,
