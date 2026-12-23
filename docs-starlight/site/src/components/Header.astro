@@ -1,0 +1,77 @@
+---
+// One header, two layouts.
+// Desktop (>= 50rem): no top bar. Logo + search are pinned at the top of the sidebar (Furo layout);
+//   the theme toggle floats top right. Nothing pushes the content down.
+// Mobile: the usual bar with title, search, and toggle (the sidebar is a hidden menu there).
+// Search must be rendered exactly once: Pagefind mounts into the first instance on the page.
+// virtual: imports so a site can override SiteTitle (the Kanvas wordmark) or Search
+import Search from 'virtual:starlight/components/Search';
+import SiteTitle from 'virtual:starlight/components/SiteTitle';
+import ThemeSelect from 'virtual:starlight/components/ThemeSelect';
+---
+<div class="kh-header">
+	<div class="kh-brand">
+		<div class="kh-title"><SiteTitle /></div>
+		<div class="kh-search"><Search /></div>
+	</div>
+	<div class="kh-toggle"><ThemeSelect /></div>
+</div>
+
+<style is:global>
+	.kh-header { display: flex; align-items: center; gap: var(--sl-nav-gap); height: 100%; }
+	.kh-brand { display: flex; align-items: center; gap: var(--sl-nav-gap); flex: 1; min-width: 0; }
+	.kh-title { flex: 1; min-width: 0; overflow: clip; }
+	/* Desktop: Furo metrics, measured on omnipose.readthedocs.io at 1400 px wide:
+	   logo 208 px wide with its top at 33 px, centered over the nav column; search box top at 104 px,
+	   36 px tall, aligned with the nav links and running to the sidebar edge; first caption at 171 px. */
+	@media (min-width: 50rem) {
+		:root { --sl-nav-height: 0rem; --kh-brand-h: 9.75rem; }
+		.page > header.header { height: 0; padding: 0; border: 0; background: transparent; overflow: visible; }
+		.kh-brand {
+			position: fixed; top: 0; left: 0; z-index: calc(var(--sl-z-index-menu) + 1);
+			width: var(--sl-sidebar-width); height: var(--kh-brand-h);
+			flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 1.5rem;
+			padding: 2.05rem 0 0 calc(var(--sl-sidebar-pad-x) + 1rem);
+			background: var(--sl-color-bg-sidebar); border-inline-end: 1px solid var(--sl-color-hairline-shade);
+		}
+		.kh-title { flex: none; display: flex; justify-content: center; padding-inline-end: 1rem; }
+		/* Starlight sizes the logo from --sl-nav-height, which is 0 here */
+		.kh-title .site-title img { width: 13rem; height: auto; max-height: 3rem; object-fit: contain; }
+		.kh-search button[data-open-modal] {
+			width: 100%; max-width: none; height: 2.25rem; border: 0; border-block: 1px solid var(--sl-color-hairline);
+			border-radius: 0; background: transparent; padding-inline: 0.75rem; color: var(--sl-color-gray-3); }
+		.kh-search button[data-open-modal]:hover { border-color: var(--sl-color-gray-4); color: var(--sl-color-white); }
+		.kh-search button[data-open-modal] kbd { display: none; }
+		.sidebar-content { padding-top: calc(var(--kh-brand-h) + 0.25rem) !important; }
+		.kh-toggle { position: fixed; top: 0.9rem; right: 1.1rem; z-index: var(--sl-z-index-navbar); }
+	}
+	/* Furo geometry (see furo-layout.css): logo and search in the sidebar's right-hand 15em column; the theme
+	   toggle sits at the top right of the article column and scrolls with the page */
+	@media (min-width: 72rem) {
+		.page > header.header { position: absolute; }
+		.kh-brand { padding-inline: calc(var(--sl-sidebar-width) - 15rem) 0; }
+		.kh-title { padding-inline-end: 0; }
+		.kh-toggle { position: absolute; top: 1.3rem; right: auto;
+			left: calc(var(--sl-sidebar-width) + var(--omni-main-w) - 3rem - 2.05rem); }
+		/* pages without a right-hand table of contents start at the same left edge as the others (Furo) */
+		:root:not([data-has-toc]) .main-pane .sl-container { margin-inline: 0; }
+	}
+	/* Pages without a sidebar (a splash landing page): a plain, borderless row instead,
+	   logo left, search and toggle right. */
+	@media (min-width: 50rem) {
+		:root:not([data-has-sidebar]) { --sl-nav-height: 4.5rem; }
+		:root:not([data-has-sidebar]) .page > header.header {
+			height: var(--sl-nav-height); padding: 0 2rem; background: transparent; border: 0; }
+		:root:not([data-has-sidebar]) .kh-brand {
+			position: static; width: auto; height: 100%; flex-direction: row; align-items: center; justify-content: space-between;
+			gap: 1.5rem; padding: 0; background: transparent; border: 0; }
+		:root:not([data-has-sidebar]) .kh-title { padding: 0; }
+		:root:not([data-has-sidebar]) .kh-search button[data-open-modal] {
+			width: 18rem; border: 1px solid var(--sl-color-hairline); border-radius: 999px; padding-inline: 1rem; }
+		:root:not([data-has-sidebar]) .kh-toggle { position: static; }
+	}
+	/* the theme toggle lives in the header; drop the second copy Starlight puts in the phone menu's footer */
+	.sidebar-content theme-toggle { display: none; }
+	/* a page with a hidden title should not leave an empty title band */
+	.content-panel:has(> .sl-container > h1[hidden]) { display: none; }
+</style>

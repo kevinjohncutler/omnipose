@@ -1,0 +1,40 @@
+[
+ {
+  "label": "Basics",
+  "items": [
+   "installation",
+   "inputs",
+   "settings",
+   "outputs",
+   "training",
+   "models"
+  ]
+ },
+ {
+  "label": "Examples",
+  "items": [
+   "notebook",
+   "examples/mono_channel_bact",
+   "examples/multi_channel_cyto",
+   "examples/mono_channel_3d",
+   "command"
+  ]
+ },
+ {
+  "label": "Project",
+  "items": [
+   "cli"
+  ]
+ },
+ {
+  "label": "More",
+  "items": [
+   "affinity",
+   "contours",
+   "ncolor",
+   "diameter",
+   "gamma",
+   "logo"
+  ]
+ }
+]
