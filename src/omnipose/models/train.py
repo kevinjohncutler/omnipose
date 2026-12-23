@@ -294,13 +294,87 @@ def _train_step(self, x, lbl, symmetry_weight=0):
 
     With ``cuda_graph`` on (``train(..., cuda_graph=True)``, CUDA only), forward, loss, and backward run
     as a CUDA graph captured once per input shape, which removes the CPU cost of launching hundreds of
-    small kernels; the update stays eager. See _GraphedStep."""
+    small kernels; the update stays eager. See _GraphedStep.
+
+    In mixed precision, a step whose forward pass overflows is repeated in full precision. See _HalfOverflow."""
     if getattr(self, 'channels_last', False):
         x = _to_channels_last(x)
     graphed = getattr(self, '_graphed_steps', None) if getattr(self, 'cuda_graph', False) else None
-    if graphed is not None:
-        return graphed(x, lbl, symmetry_weight)
-    return _eager_step(self, x, lbl, symmetry_weight)
+    step = graphed if graphed is not None else partial(_eager_step, self)
+    if not getattr(self, 'autocast', False):
+        return step(x, lbl, symmetry_weight)
+    buffers = _save_buffers(self)
+    try:
+        out = step(x, lbl, symmetry_weight)
+        self._skipped_in_a_row = 0
+        return out
+    except _HalfOverflow:
+        pass            # repeat outside this block: the exception keeps the failed step's tensors alive
+    return _repeat_in_full_precision(self, x, lbl, symmetry_weight, buffers)
+
+
+class _HalfOverflow(RuntimeError):
+    """The loss of a mixed-precision step is not finite.
+
+    Values inside the network grow slowly over a long training, because the batch norm after them removes their scale. In half
+    precision they become infinite above 65504, and batch norm turns that into NaN for the whole batch. The weights and the
+    batch are fine, and the same step works in full precision. GradScaler cannot help: it only scales the gradients."""
+
+
+_MAX_SKIPPED_IN_A_ROW = 50       # steps skipped one after the other, because the GPU has no memory to repeat them, before giving up
+
+
+def _copy_buffers(dst, src):
+    for float_ in (True, False):                              # one fast copy per type
+        pairs = [(a, b) for a, b in zip(dst, src) if a.is_floating_point() == float_]
+        if pairs:
+            torch._foreach_copy_(*map(list, zip(*pairs)))
+
+
+def _save_buffers(self):
+    """Copy the network's buffers (batch norm's running statistics), which a forward pass with infinite values destroys.
+    Returns (the buffers, their copies)."""
+    live = list(_bare_net(self.net).buffers())
+    saved = getattr(self, '_saved_buffers', None)
+    if saved is None or [(b.shape, b.dtype, b.device) for b in saved] != [(b.shape, b.dtype, b.device) for b in live]:
+        saved = self._saved_buffers = [b.clone() for b in live]
+    else:
+        _copy_buffers(saved, live)
+    return live, saved
+
+
+def _repeat_in_full_precision(self, x, lbl, symmetry_weight, buffers):
+    """Repeat a step that overflowed in half precision. Returns the raw loss of the repeated step.
+
+    None if one GPU has no memory for a step in full precision: the step is then skipped, as GradScaler does when gradients
+    overflow. With several GPUs, all of them come here at the same step (see _loss_not_finite) and repeat it together."""
+    def restore():
+        _copy_buffers(*buffers)
+        self.optimizer.zero_grad()
+    restore()
+    self._overflows = getattr(self, '_overflows', 0) + 1
+    if str(self._overflows).strip('0') == '1':                # the 1st, 10th, 100th ...
+        core_logger.warning(f'half precision overflowed in {self._overflows} training step(s) so far; each is repeated in full '
+                            'precision. If this happens often, do_autocast=False may train faster')
+    net, ddp = self.net, isinstance(self.net, nn.parallel.DistributedDataParallel)
+    # the compiled network is compiled for half precision; the original one shares its weights
+    self.autocast, self.net = False, getattr(net, '_orig_mod', net)
+    try:
+        out = _eager_step(self, x, lbl, symmetry_weight)      # raises if the loss is not finite in full precision either
+        self._skipped_in_a_row = 0
+        return out
+    except torch.OutOfMemoryError:
+        if ddp:                                               # the other GPUs would wait for this one forever
+            raise
+    finally:
+        self.autocast, self.net = True, net
+    restore()
+    self._skipped_in_a_row = getattr(self, '_skipped_in_a_row', 0) + 1
+    if self._skipped_in_a_row >= _MAX_SKIPPED_IN_A_ROW:
+        raise RuntimeError(f'Non-finite loss in {self._skipped_in_a_row} training steps in a row in half precision, without '
+                           'the memory to repeat them in full precision; use do_autocast=False and a smaller batch or crop')
+    self._last_raw_losses = None
+    return None
 
 
 # Measured on an RTX 5060 Ti: which order trains faster, by precision and dimension.
@@ -521,10 +595,23 @@ def _forward_loss_backward(self, x, lbl, symmetry_weight, capture=False):
     return loss, raw_loss, raw_losses
 
 
+def _loss_not_finite(self, loss):
+    """Bool tensor. In mixed precision on several GPUs: true on all of them if it is true on one, so that all repeat the step."""
+    bad = ~torch.isfinite(loss.detach())
+    if self.autocast and isinstance(self.net, nn.parallel.DistributedDataParallel):
+        import torch.distributed as dist
+        bad = bad.float()
+        dist.all_reduce(bad, op=dist.ReduceOp.MAX)
+        bad = bad > 0
+    return bad
+
+
 def _finish_step(self, loss):
     """Everything after backward: the finite checks, clipping, the optimizer (and AMP scaler) step, and
     kernel symmetrization. Always eager; it syncs once, for the checks."""
-    if not torch.isfinite(loss):
+    if _loss_not_finite(self, loss):
+        if self.autocast:
+            raise _HalfOverflow("Non-finite loss during training step")
         core_logger.error("Non-finite loss detected during training step")
         raise RuntimeError("Non-finite loss during training step")
     scaler = self.scaler if self.autocast else None
@@ -564,7 +651,7 @@ def _graph_update(self, loss):
     if scaler:
         scaler.unscale_(self.optimizer)
     total_norm = torch.nn.utils.clip_grad_norm_(self.net.parameters(), max_norm=1.0)
-    loss_bad = ~torch.isfinite(loss.detach())
+    loss_bad = _loss_not_finite(self, loss)
     if scaler:
         grad_bad = torch.zeros_like(loss_bad)      # overflow under AMP is expected; the scaler skips it
         scaler.step(self.optimizer)
@@ -650,6 +737,11 @@ class _GraphedStep:
             _finish_step(m, loss)
         else:                      # the update ran in the graph (skipped on the GPU if anything was not finite)
             loss_bad, grad_bad = flags.tolist()
+            if loss_bad and m.autocast:
+                # the scaler in the graph took this for a gradient overflow; undo that, or a long run of
+                # overflows would shrink the scale until all gradients round to zero
+                m.scaler.update(m.scaler.get_scale() / m.scaler.get_backoff_factor())
+                raise _HalfOverflow("Non-finite loss during training step")
             if loss_bad:
                 core_logger.error("Non-finite loss detected during training step")
                 raise RuntimeError("Non-finite loss during training step")
@@ -755,7 +847,7 @@ def _ddp_timeout():
 # training state that a helper rank rebuilds itself (and that may not pickle)
 _HELPER_DROP = ('optimizer', 'scaler', 'MSELoss', 'BCELoss', 'SSNLoss', 'WeightedMSE', 'AffinityLoss',
                 'DerivativeLoss', '_graphed_steps', '_graphed_flows', '_gpu_augment', '_epoch_callback',
-                'loss_history', '_ddp', '_last_raw_losses')
+                'loss_history', '_ddp', '_last_raw_losses', '_saved_buffers')
 
 
 def _helper_copy(self):
@@ -1444,6 +1536,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
             
     if self.autocast:
         self.scaler = GradScaler(self.device.type)
+        self._overflows = self._skipped_in_a_row = 0
     
     # DataLoader returns raw augmented arrays; flows are always computed on GPU in the training loop.
     kwargs = {'do_rescale': do_rescale,
@@ -1592,8 +1685,9 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                     print('\t Step time: {:.2f}, batch size {}'.format(dt,nbatch))
                     print('batch inds', batch_inds)
 
-                lsum += train_loss
-                nsum += 1
+                if train_loss is not None:      # None: skipped, see _repeat_in_full_precision
+                    lsum += train_loss
+                    nsum += 1
                 for _k, _v in (getattr(self, '_last_raw_losses', None) or {}).items():
                     term_sums[_k] = term_sums.get(_k, 0.0) + _v
 

@@ -126,6 +126,20 @@ That scale is no longer trained (`fix_input_scale` in `networks/network.py`). Sa
 clear cost: on phase contrast (3 seeds, 4000 epochs) JI at 0.8 was 0.852 with the fix and 0.859 without (p = 0.82), and the
 median image did not change.
 
+## Half precision can overflow late in a long run
+
+A 2D run with `--amp` stopped at epoch 359 of 960 with a non-finite loss, and a repeat of it stopped at epoch 322. The weights,
+the batch, and the targets were all finite, and the same step worked in full precision. The cause was the last decoder block.
+Batch norm follows it and removes its scale, so nothing holds its size back: on one batch, its largest value grew from 7 at the
+start to about 30,000 after 300 epochs. In the failed step it reached 62,823, and the next sum passed 65,504, the largest number
+in fp16. Batch norm then turned that infinity into NaN for the whole batch. `GradScaler` cannot help, because it only scales
+gradients.
+
+The trainer now restores the batch norm statistics and repeats such a step in full precision (`_HalfOverflow` in
+`models/train.py`). On the saved step, the result is bit-identical to a step in full precision. Steps that do not overflow give
+the same weights as before, and copying the statistics costs about 0.5 ms per step. If the log says that this happens often, turn
+AMP off. A loss that is not finite in full precision still stops the run.
+
 ## Traps in comparing models
 
 1. **Test images that are also training images.** In one fluorescence split, 58 of 75 test images were byte-identical to training images.
@@ -142,6 +156,14 @@ median image did not change.
    same settings, false boundary pixels then ranged from 445 to 1828 over 3 seeds, wider than any difference we were testing.
    Fifty more epochs with a falling rate gave 589 to 703. Fifty more at the full rate gave 574 to 1842. Short runs now halve
    the rate 10 times over their last 40%. Longer runs are unchanged.
+
+## Boundaries down the middle of a wide cell
+
+Some models draw a false boundary along the centerline of a wide cell. The network causes it, not the reconstruction: the
+predicted flow there is weak or reversed, so the two halves look like two thin cells. Repairing the affinity graph afterwards
+would only hide that. Training that ends with a falling learning rate removes most of it: false centerline pixels fell from 2005
+to 540 (sum of 3 seeds, 240 epochs from scratch, simulated filaments and colonies). Not everything improved. False boundary
+pixels between touching cells rose from 715 to 955.
 
 ## Not settled
 
