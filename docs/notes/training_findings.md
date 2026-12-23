@@ -16,7 +16,7 @@ Unless noted, 2D means phase-contrast bacteria (148 test images), and 3D means s
 | `channels_last` | on with AMP, off in fp32 | See the speed section |
 | Rescaling by cell diameter | off | Deprecated; augmentation already varies the scale |
 | Crop padding | mirror only | Constant and nearest padding put artificial edges and smears in the training images |
-| Network, 3D (`arch`) | `'eq-unet'` | Matches 1914 of 1990 simulated cells after 2400 epochs, against 1748 for the U-Net (next section) |
+| Network, 3D (`arch`) | `'eq-unet'` | JI at 0.8 of 0.907 against 0.761 for the U-Net on simulated cells (2400 epochs, 2 seeds; next section) |
 | Network, 2D | `'unet'` | The equivariant network ties on phase contrast and wins on fluorescence |
 | Epochs | up to you | 300 epochs give JI at 0.8 of about 0.80, 4000 give about 0.86. Use short runs to compare, long runs to ship |
 
@@ -75,6 +75,8 @@ Its predictions rotate and flip exactly with the image. It has far fewer paramet
 
 Simulated light-sheet rods, 8 volumes with 1990 cells. "Matched" counts cells at IoU 0.5.
 
+Trained on the first, flawed labels (see below):
+
 | Epochs | Network | Matched | JI at 0.8 | Tolerant JI at 0.8 |
 |---|---|---|---|---|
 | 600, 3 seeds | U-Net | 1042, 1120, 1107 | 0.511 | 0.679 |
@@ -83,10 +85,20 @@ Simulated light-sheet rods, 8 volumes with 1990 cells. "Matched" counts cells at
 | 2400, 1 seed | U-Net | 1770 | 0.689 | 0.900 |
 | 2400, 2 seeds | Equivariant | 1902, 1950 | 0.862 | 0.957 |
 
-- **The labels these models trained on were flawed.** Their masks had been enlarged about 1.75 times by copying voxels, so every
-  cell had stair-stepped edges. The table scores the models on test volumes redrawn at full resolution. On the old test labels the
+Trained on the redrawn labels:
+
+| Epochs | Network | Matched | JI at 0.8 | JI at 0.9 | Tolerant JI at 0.8 |
+|---|---|---|---|---|---|
+| 2400, 2 seeds | U-Net | 1863, 1818 | 0.761 | 0.241 | 0.924 |
+| 2400, 2 seeds | Equivariant | 1954, 1939 | 0.907 | 0.385 | 0.968 |
+
+- **The equivariant network keeps its lead on clean labels and long training.** Averaged over seeds and paired by volume, it is ahead
+  by 0.146 at 0.8 (95% interval 0.04 to 0.26), by 0.144 at 0.9 (0.05 to 0.24), and by 0.043 on the tolerant score (0.01 to 0.08).
+  Most of the strict gap is therefore boundaries that are off by about one voxel.
+- **The labels behind the first table were flawed.** Their masks had been enlarged about 1.75 times by copying voxels, so every
+  cell had stair-stepped edges. Both tables score the models on test volumes redrawn at full resolution. On the old test labels the
   strict JI at 0.8 was 0.429 against 0.474 after 600 epochs, a gap that was not significant. On the redrawn ones it is (0.206 per
-  volume, 95% interval 0.08 to 0.33). Models trained on redrawn labels are not in the table yet.
+  volume, 95% interval 0.08 to 0.33).
 - **Check simulated labels for copied planes.** In the old masks 43% of neighboring planes were identical. Smooth cells have
   almost none.
 - **The full rate for the output bias is not a proven score gain.** On the redrawn labels one seed improved (0.715 to 0.761) and
@@ -100,6 +112,20 @@ Simulated light-sheet rods, 8 volumes with 1990 cells. "Matched" counts cells at
   to 788 (measured on the old labels).
 - An epoch took 3.4 s against 4.5 s for the U-Net on an RTX 4090.
 - We have not tested this on real 3D images.
+
+**Thin cells are the weak point of both networks.** The training cells above all have about the same width. On held-out cells of three
+widths (1050 each), these shares are found at IoU 0.5 (mean of 2 seeds, trained on the redrawn labels):
+
+| Cell width | U-Net | Equivariant | U-Net, realistic images | Equivariant, realistic images |
+|---|---|---|---|---|
+| 6 voxels | 34% | 44% | 10% | 22% |
+| 8 voxels | 77% | 88% | 67% | 83% |
+| 10 voxels | 95% | 98% | 90% | 97% |
+
+- The true fields give every cell at every width, so the network causes these misses, not the reconstruction.
+- "Realistic" images show the same cells with the brightness inside the cell, the blur, and the noise fitted to real single cells. The
+  first simulated images have about 8 times too much grain, and models trained on them do worse on the realistic ones. Fit the look of
+  simulated images to real ones before training on them.
 
 ## Losses
 
@@ -169,4 +195,4 @@ pixels between touching cells rose from 715 to 955.
 
 - Whether augmenting the affinity graph (`graph_aug`) helps where cells touch themselves, which is what it was built for. On
   ordinary phase contrast it ties with augmenting labels: JI at 0.8 of 0.859 for both (3 seeds, p = 0.86).
-- Whether the equivariant network's 3D gain holds on real images, and over more seeds at 2400 epochs.
+- Whether the equivariant network's 3D gain holds on real images, and when both networks train on realistic simulated images.
