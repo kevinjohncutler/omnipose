@@ -77,19 +77,27 @@ Simulated light-sheet rods, 8 volumes with 1990 cells. "Matched" counts cells at
 
 | Epochs | Network | Matched | JI at 0.8 | Tolerant JI at 0.8 |
 |---|---|---|---|---|
-| 600, 3 seeds | U-Net | 971, 1027, 1015 | 0.429 | 0.659 |
-| 600, 3 seeds | Equivariant | 1666, 1606, 1581 | 0.474 | 0.837 |
-| 600, 2 seeds, output bias at the full rate | Equivariant | 1686, 1744 | 0.503 | 0.871 |
-| 2400, 1 seed | U-Net | 1748 | 0.505 | 0.886 |
-| 2400, 1 seed | Equivariant | 1914 | 0.619 | 0.948 |
+| 600, 3 seeds | U-Net | 1042, 1120, 1107 | 0.511 | 0.679 |
+| 600, 3 seeds | Equivariant | 1740, 1651, 1643 | 0.717 | 0.867 |
+| 600, 2 seeds, output bias at the full rate | Equivariant | 1725, 1791 | 0.742 | 0.891 |
+| 2400, 1 seed | U-Net | 1770 | 0.689 | 0.900 |
+| 2400, 2 seeds | Equivariant | 1902, 1950 | 0.862 | 0.957 |
 
-- **Much of the early gain is faster learning.** After 2400 epochs the U-Net has closed most of the gap, but it still misses
-  three times as many cells (242 against 76). The long comparison is one seed, from before the output-bias fix.
+- **The labels these models trained on were flawed.** Their masks had been enlarged about 1.75 times by copying voxels, so every
+  cell had stair-stepped edges. The table scores the models on test volumes redrawn at full resolution. On the old test labels the
+  strict JI at 0.8 was 0.429 against 0.474 after 600 epochs, a gap that was not significant. On the redrawn ones it is (0.206 per
+  volume, 95% interval 0.08 to 0.33). Models trained on redrawn labels are not in the table yet.
+- **Check simulated labels for copied planes.** In the old masks 43% of neighboring planes were identical. Smooth cells have
+  almost none.
+- **The full rate for the output bias is not a proven score gain.** On the redrawn labels one seed improved (0.715 to 0.761) and
+  the other did not (0.732 to 0.723). The reason for it is the runs that never started learning.
+- **Much of the early gain is faster learning.** After 2400 epochs the U-Net has closed most of the gap in matched cells, but it
+  still misses 220 against 40 and 88.
 - **Nearly every miss is a merge** of touching cells, in the four dense volumes (300 to 500 cells). Both networks find
   almost every cell in the sparse ones.
 - **The flow limits it, not the mask reconstruction.** With the true flow and distance, all 1600 cells in the dense volumes
   come out right. At 600 epochs, giving the U-Net the true flow raised matches from 586 to 1510, and the true distance only
-  to 788.
+  to 788 (measured on the old labels).
 - An epoch took 3.4 s against 4.5 s for the U-Net on an RTX 4090.
 - We have not tested this on real 3D images.
 
