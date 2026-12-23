@@ -178,8 +178,11 @@ def test_default_list_size_loses_nothing():
     for seed in range(3):
         s = _run(X, Y, R, seed).labels.sources()
         a, b = [[t.clone() for t in (s.Rp, s.yp, s.xp)] for _ in range(2)]
+        size = 4 * max(4096, s.yp.numel() // aw.LIST_SHARE)        # a list of every pixel would take 5 GB
+        spurs, bridges = aw.spurs_and_bridges(*aw.warp_affinity(*a, K))
+        assert 0 < int((spurs | bridges).sum()) < size // 4         # so this list has room for all, several times over
         x = aw.complete_rule_dense(*a, K, s.uy, s.ux)
-        y = aw.complete_rule_dense(*b, K, s.uy, s.ux, size=s.yp.numel())
+        y = aw.complete_rule_dense(*b, K, s.uy, s.ux, size=size)
         assert all(torch.equal(u, v) for u, v in zip((*x, *a), (*y, *b)))
 
 
