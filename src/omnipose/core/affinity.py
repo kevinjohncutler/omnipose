@@ -212,6 +212,61 @@ def spatial_affinity(affinity_graph, coords, shape):
     return affinity
 
 
+def given_affinity_to_grid(affinity_graph, foreground, steps, coords=None, pad=0):
+    """Bring an affinity graph supplied by a caller into the layout that ``_get_affinity_torch`` returns.
+
+    Parameters
+    ----------
+    affinity_graph: array or tensor
+        <3^D> links of each pixel, as one of
+
+        - <3^D> x <number of foreground pixels>, in the order of ``coords`` if given, else in row-major
+          order (the order of ``np.nonzero``)
+        - <3^D> x <image shape>, or <3^D> x <padded image shape>
+    foreground: ND array, bool
+        cell pixels of the padded image
+    steps: 2D array, int
+        the 3^D neighbor steps, in the order of ``affinity_graph``
+    coords: tuple or 2D array, int (optional)
+        image coordinates of the foreground pixels, <D> x <number of foreground pixels>
+    pad: int
+        width of the padding around the image
+
+    Returns
+    -------
+    <3^D> x <padded image shape> bool array. Links from or to the background, and links of a pixel to itself,
+    are removed. The input is not changed.
+    """
+    if isinstance(affinity_graph, torch.Tensor):
+        affinity_graph = affinity_graph.detach().cpu().numpy()
+    graph = np.asarray(affinity_graph).astype(bool)
+    shape = foreground.shape
+    image = tuple(n - 2 * pad for n in shape)
+    steps = np.asarray(steps)
+    npix = int(np.count_nonzero(foreground))
+    if graph.shape == (len(steps), *shape):
+        pass
+    elif graph.shape == (len(steps), *image):
+        graph = np.pad(graph, [(0, 0)] + [(pad, pad)] * len(shape))
+    elif graph.shape == (len(steps), npix):
+        order = np.array(np.nonzero(foreground)) if coords is None else np.asarray(coords) + pad
+        listed = np.zeros(shape, bool)
+        listed[tuple(order)] = True
+        if order.shape[1] != npix or not np.array_equal(listed, foreground):
+            raise ValueError('coords must list every foreground pixel once, in the order of the columns of '
+                             'affinity_graph')
+        graph = spatial_affinity(graph, order, shape).astype(bool)
+    else:
+        raise ValueError(f'affinity_graph has shape {graph.shape}; expected {(len(steps), npix)} (one column per '
+                         f'foreground pixel) or {(len(steps), *image)} (one map per neighbor step)')
+    out = np.zeros_like(graph)
+    for i, step in enumerate(steps):
+        if np.any(step):
+            neighbor = np.roll(foreground, tuple(-step), tuple(range(len(shape))))
+            out[i] = graph[i] & foreground & neighbor
+    return out
+
+
 def _get_affinity_torch(initial, final, flow, dist, iscell, steps, fact, inds, supporting_inds,
                         niter, euler_offset=None,
                         device=torch_GPU,
