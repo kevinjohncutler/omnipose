@@ -54,8 +54,10 @@ class OmniModel:
 
     arch: str (optional, default None)
         'unet' (UnetND) or 'eq-unet' (networks.equivariant.EquivariantUnetND, whose predictions transform
-        exactly with the image under the chosen symmetry group). A saved eq-unet model carries its architecture
-        in the file and is rebuilt from it; files without that header load as UnetND.
+        exactly with the image under the chosen symmetry group). New 3D models default to 'eq-unet', which merges
+        far fewer touching cells (docs/notes/training_findings.md); new 2D models default to 'unet', as do 3D models
+        with options that only UnetND has (residual_on=False, concatenation, dropout). A saved eq-unet model carries
+        its architecture in the file and is rebuilt from it; files without that header load as UnetND.
 
     group: str (optional, default None)
         eq-unet symmetry group: 'd4' (2D default: 90-degree rotations and flips), 'd4z2' (3D default: in-plane
@@ -174,7 +176,12 @@ class OmniModel:
             if list(header['nbase']) != list(self.nbase) or header['nout'] != self.nclasses or header['dim'] != self.dim:
                 raise ValueError(f"model file was saved for nbase {header['nbase']}, nout {header['nout']}, "
                                  f"dim {header['dim']}; this model has {self.nbase}, {self.nclasses}, {self.dim}")
-        self.arch = arch or 'unet'
+        if arch is None:
+            eq_3d = (self.dim == 3 and not pretrained_model and self.nclasses >= self.dim and residual_on
+                     and not concatenation and not net_kwargs.get('dropout', False)
+                     and net_kwargs.get('kernel_size', 2) == net_kwargs.get('scale_factor', 2))
+            arch = 'eq-unet' if eq_3d else 'unet'
+        self.arch = arch
         if self.arch == 'eq-unet':
             self.net = EquivariantUnetND(self.nbase, self.nclasses, group=group, eq_width=eq_width,
                                          fixed_axes=fixed_axes, backend=eq_backend, **net_kwargs).to(self.device)

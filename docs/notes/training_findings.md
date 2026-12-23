@@ -16,6 +16,8 @@ Unless noted, 2D means phase-contrast bacteria (148 test images), and 3D means s
 | `channels_last` | on with AMP, off in fp32 | See the speed section |
 | Rescaling by cell diameter | off | Deprecated; augmentation already varies the scale |
 | Crop padding | mirror only | Constant and nearest padding put artificial edges and smears in the training images |
+| Network, 3D (`arch`) | `'eq-unet'` | Matches 1914 of 1990 simulated cells after 2400 epochs, against 1748 for the U-Net (next section) |
+| Network, 2D | `'unet'` | The equivariant network ties on phase contrast and wins on fluorescence |
 | Epochs | up to you | 300 epochs give JI at 0.8 of about 0.80, 4000 give about 0.86. Use short runs to compare, long runs to ship |
 
 ## Speed
@@ -45,24 +47,51 @@ graph, a fused optimizer, and ndtorch's layers.
 
 ## The equivariant network (`arch='eq-unet'`)
 
-Its predictions rotate and flip exactly with the image. In 2D it has 0.78M parameters against 6.6M for the standard U-Net.
+Its predictions rotate and flip exactly with the image. It has far fewer parameters than the standard U-Net:
+0.78M against 6.6M in 2D, and 1.15M against 18.7M in 3D.
 
 | Data, 4000 epochs | Network | JI at 0.8 | JI at 0.9 |
 |---|---|---|---|
 | Phase contrast, 3 seeds | U-Net | 0.864 | 0.746 |
 | Phase contrast, 3 seeds | Equivariant | 0.862 | 0.740 |
-| Fluorescence, 36 images, 1 seed | U-Net | 0.748 | 0.269 |
-| Fluorescence, 36 images, 1 seed | Equivariant | 0.803 | 0.342 |
+| Fluorescence, 36 images, 3 seeds | U-Net | 0.748 | 0.270 |
+| Fluorescence, 36 images, 3 seeds | Equivariant | 0.785 | 0.310 |
 
 - On phase contrast the difference is not significant, but the equivariant network is 0.5 to 0.8 points lower on the
-  tolerant scores. On fluorescence it is better (p = 0.008 and 0.0002, paired by image), but one seed does not settle it.
+  tolerant scores. On fluorescence it is better (p = 0.009 at 0.8, paired by image). Its tolerant scores tie there, so the
+  gain is in where the boundary falls, and it varies by seed (0.803, 0.799, and 0.754).
 - **Tied weights need a smaller learning rate.** Each weight collects gradient from every group element, so at the standard
   rate the loss spiked 57 to 75 times per run, and JI at 0.8 averaged 3.7 points below the U-Net's over 3 seeds. The trainer
   now multiplies its schedule by the network's `lr_scale`, 1 / (group size), and the spikes are gone. Scaling the gradients instead does not work, because the norm is clipped afterward.
+- **Weights that are not tied keep the full rate.** The output bias sets the background distance and belongs to no
+  orientation. At the reduced rate it trained 16 times too slowly in 3D, and 2 of 9 small runs never left the starting
+  plateau. With `untied_parameters` at the full rate, all 8 seeds we retried learned, though two started slowly.
 - **In 3D use `d4z2`** (16 elements) unless the voxels are isotropic. The full cube group swaps depth with the lateral axes,
-  which a microscope does not. We have no valid 3D comparison yet: our run used the uncorrected learning rate.
+  which a microscope does not. For 2D + time, pass `fixed_axes=(0,)` if the direction of time matters.
 - Why bother: a standard 2D model disagrees with itself by 2.1 degrees of flow angle (median) between orientations, and
   averaging its output over all 8 raised JI at 0.8 from 0.796 to 0.809.
+
+### In 3D it merges fewer touching cells
+
+Simulated light-sheet rods, 8 volumes with 1990 cells. "Matched" counts cells at IoU 0.5.
+
+| Epochs | Network | Matched | JI at 0.8 | Tolerant JI at 0.8 |
+|---|---|---|---|---|
+| 600, 3 seeds | U-Net | 971, 1027, 1015 | 0.429 | 0.659 |
+| 600, 3 seeds | Equivariant | 1666, 1606, 1581 | 0.474 | 0.837 |
+| 600, 2 seeds, output bias at the full rate | Equivariant | 1686, 1744 | 0.503 | 0.871 |
+| 2400, 1 seed | U-Net | 1748 | 0.505 | 0.886 |
+| 2400, 1 seed | Equivariant | 1914 | 0.619 | 0.948 |
+
+- **Much of the early gain is faster learning.** After 2400 epochs the U-Net has closed most of the gap, but it still misses
+  three times as many cells (242 against 76). The long comparison is one seed, from before the output-bias fix.
+- **Nearly every miss is a merge** of touching cells, in the four dense volumes (300 to 500 cells). Both networks find
+  almost every cell in the sparse ones.
+- **The flow limits it, not the mask reconstruction.** With the true flow and distance, all 1600 cells in the dense volumes
+  come out right. At 600 epochs, giving the U-Net the true flow raised matches from 586 to 1510, and the true distance only
+  to 788.
+- An epoch took 3.4 s against 4.5 s for the U-Net on an RTX 4090.
+- We have not tested this on real 3D images.
 
 ## Losses
 
@@ -85,7 +114,9 @@ Rarely, the loss jumped to 5 to 20 times its level within one step and took abou
 one-channel network has a single scale, which multiplies the image contrast. The next batch norm cancels its size, so it drifted
 freely, and when it crossed zero the contrast inverted. On weights saved at a jump, the loss was 0.298 for every positive value
 tried and 5.25 for every negative one. Of 33 saved runs, the two that ended with a negative value were the two that had jumped.
-That scale is no longer trained (`fix_input_scale` in `networks/network.py`). Saved models are unaffected.
+That scale is no longer trained (`fix_input_scale` in `networks/network.py`). Saved models are unaffected. We measured no
+clear cost: on phase contrast (3 seeds, 4000 epochs) JI at 0.8 was 0.852 with the fix and 0.859 without (p = 0.82), and the
+median image did not change.
 
 ## Traps in comparing models
 
@@ -102,5 +133,6 @@ That scale is no longer trained (`fix_input_scale` in `networks/network.py`). Sa
 
 ## Not settled
 
-- Whether augmenting the affinity graph (`graph_aug`) beats augmenting labels. The comparison is running.
-- More fluorescence seeds and a corrected 3D run for the equivariant network.
+- Whether augmenting the affinity graph (`graph_aug`) helps where cells touch themselves, which is what it was built for. On
+  ordinary phase contrast it ties with augmenting labels: JI at 0.8 of 0.859 for both (3 seeds, p = 0.86).
+- Whether the equivariant network's 3D gain holds on real images, and over more seeds at 2400 epochs.
