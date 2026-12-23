@@ -17,6 +17,7 @@ import torch
 from torch import nn, optim
 from torch.amp import autocast, GradScaler
 from contextlib import nullcontext
+from functools import partial
 
 from scipy.ndimage import gaussian_filter
 from scipy.stats import mode
