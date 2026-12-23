@@ -18,7 +18,7 @@ classifiers = [
 dynamic = ["version"]
 
 dependencies = [
-    "ocdkit>=0.0.9",    # shared utilities (array, gpu, io, measure, morphology, spatial); >=0.0.9 for the GPU hysteresis_threshold fix (matches skimage)
+    "ocdkit>=0.0.10",   # shared utilities (array, gpu, io, measure, morphology, noise, spatial); >=0.0.10 for ocdkit.noise, which the default 2D training needs
     "numba>=0.61.0",    # let numba control numpy version
     "numpy",            # numba controls numpy version (v2 supported across deps as of July 2025)
     "scipy",
@@ -54,7 +54,7 @@ dependencies = [
 gui = [
     # the viewer's own server and desktop window dependencies (fastapi, uvicorn,
     # python-multipart, pywebview, and pywin32 on Windows), kept in one place
-    "ocdkit[viewer,desktop]>=0.0.9",
+    "ocdkit[viewer,desktop]>=0.0.10",
     "imageio",
 ]
 # faster training kernels for NVIDIA and Apple GPUs, picked up automatically (train(ndtorch=None))

@@ -3,9 +3,9 @@ import numpy as np
 import pytest
 import torch
 
-from gpu_device import DEV, needs_cuda, needs_gpu, needs_noise
+from gpu_device import DEV, needs_cuda, needs_gpu
 
-pytestmark = [needs_gpu, needs_noise]
+pytestmark = needs_gpu
 
 from omnipose.core import affinity_warp as aw  # noqa: E402
 from omnipose.data.train import _GraphedFlows, train_set  # noqa: E402
