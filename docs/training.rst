@@ -26,10 +26,10 @@ The main commands here are:
     points to a folder of image and label pairs. With :bash:`--look_one_level_down`, you can let :bash:`--dir` point to a folder with subfolders. This can be very useful when training on several distinct subsets of ground truth data. 
 
 :bash:`--diameter` 
-    should be set to :py:`0` (and is now :py:`0` by default) to disable rescaling. Any nonzero value turns rescaling on, but during training the value itself is not used: each training image is rescaled by its own measured mean cell diameter relative to the model's mean diameter of 30 (see :doc:`diameter`), which the CLI cannot change. See `Diameter and the Size Model`_. 
+    should be set to :py:`0` (and is now :py:`0` by default) to disable rescaling. Any nonzero value turns rescaling on, but during training the value itself is not used: each training image is rescaled by its own measured mean cell diameter relative to the model's mean diameter of 30 (see :doc:`diameter`), which the CLI cannot change. See :ref:`diameter-and-rescaling`. 
 
 :bash:`--nchan`, :bash:`--nclasses` 
-    define the number of image channels and the number of prediction classes. These should always be specified for **custom** models, as the defaults are `--nchan 1` (mono-channel images) and ``--nclasses 2`` (flow and distance field predictions). If you train a model with ``--nclasses 3`` (add the boundary field) or have multichannel images these will be in the model file name. Use these when running the model, too, both in CLI and in :class:`omnipose.models.OmniModel`. 
+    define the number of image channels and the number of prediction classes. These should always be specified for **custom** models, as the defaults are ``--nchan 1`` (mono-channel images) and ``--nclasses 2`` (flow and distance field predictions). If you train a model with ``--nclasses 3`` (add the boundary field) or have multichannel images these will be in the model file name. Use these when running the model, too, both in CLI and in :class:`omnipose.models.OmniModel`. 
 
 :bash:`--all_channels` 
     tells Omnipose to use all ``nchan`` channels for segmentation. The relatively complicated :bash:`--chan` and :bash:`--chan2` settings from Cellpose are still available for evaluation (only with :bash:`--nchan 2` and without :bash:`--all_channels`), but training ignores them, and I never use them. I highly recommend preprocessing your training set to have the channels you want to use (and for evaluation, do the same preprocessing in a script/notebook). 
@@ -208,7 +208,7 @@ You will probably spend 10x more time annotating ground truth images than acquir
 You can use :bash:`--pretrained_model None` to train from scratch or :bash:`--pretrained_model <model path>` to start from an existing model. Once a model is initialized and trained, you **cannot** change its structure. This is defined by :py:`nchan` (the number of channels used for segmentation), :py:`nclasses` (the number of prediction classes), and :py:`dim` (the dimension of the images). **You must use precisely the same** :py:`nchan`\ **,** :py:`nclasses`\ **, and** :py:`dim` **that were used to train the existing model.** See :doc:`models` for a table of the pretrained model parameters. 
 
 
-.. _Diameter and the Size Model:
+.. _diameter-and-rescaling:
 
 :header-2:`Diameter and rescaling`
 ----------------------------------

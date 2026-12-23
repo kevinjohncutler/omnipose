@@ -86,6 +86,11 @@ TITLES = {}  # page -> (title, sinebow)
 
 TITLE_RST = re.compile(r"^:(sinebow\d+|header-2|header-3):`([^`]+)`\s*\n(={3,})\s*$", re.M)
 TITLE_MD = re.compile(r"^\{(sinebow\d+|header-2|header-3)\}`([^`]+)`\s*\n(={3,})\s*$", re.M)
+PLAIN_TITLE_MD = re.compile(r"\A\s*#[ \t]+([^\n]+?)[ \t]*$", re.M)  # "# Title" opening a notebook, no color role
+# A saved imshow figure links its full-size tiles to the tile server of the kernel that drew it, which is gone.
+DEAD_TILES = re.compile(r"""\s[\w-]+=(["'])https?://(?:127\.0\.0\.1|localhost):\d+/attach/[^"']*\1""")
+EMPTY_FIGURE = re.compile(r"\s*<Figure size \S+ with 0 Axes>\s*")
+KERNEL_WARNING = re.compile(r"/ipykernel_\d+/\S+: \w*Warning")
 
 
 def color_of(role):
@@ -112,7 +117,10 @@ def scan(page):
         hd = re.findall(r"^(?:\{header-[23]\}`)?([^\n`{}]+?)`?\s*\n[-~^=]{3,}\s*$", txt, re.M)
         for lab, head in re.findall(r"^\(([\w-]+)\)=\s*\n+(?:#+ )?(?:\{[\w-]+\}`)?([^\n`]+)", txt, re.M):
             LABELS[lab] = (page, "" if head.strip() == (TITLE_MD.search(txt).group(2) if TITLE_MD.search(txt) else None) else slug(head.strip()))
-    title, col = (m.group(2), color_of(m.group(1))) if m else (page.split("/")[-1], None)
+        plain = PLAIN_TITLE_MD.search(txt)
+        if not m and plain:
+            TITLES[page] = (plain.group(1), None)
+    title, col = (m.group(2), color_of(m.group(1))) if m else TITLES.get(page, (page.split("/")[-1], None))
     TITLES[page] = (title, col)
     SPHINX_IDS[page] = {sphinx_id(h.strip()): slug(h.strip()) for h in hd}
     SPHINX_IDS[page][sphinx_id(title)] = ""
@@ -237,6 +245,10 @@ def frontmatter(page, extra=""):
     fm = f"---\ntitle: {json.dumps(title)}\n"
     if col is not None:
         fm += f"sinebow: {col}\n"
+    # the notebook page is an "Overview" entry inside its sidebar group; name it in the previous/next links
+    side = {"models": "next", "examples/mono_channel_bact": "prev"}.get(page)
+    if side:
+        fm += f"{side}: {json.dumps(TITLES['notebook'][0])}\n"
     return fm + extra + "---\n\n"
 
 
@@ -345,6 +357,7 @@ def convert_rst(page):
     md = subprocess.run(["pandoc", "-f", "rst", "-t", "gfm+tex_math_dollars", "--wrap=none", "--shift-heading-level-by=1"],
                         input=src, capture_output=True, text=True, check=True).stdout
     md = re.sub(r"APICODE(.+?)APICODE", r"`\1`", md)
+    md = re.sub(r"\$`([^`\n]+)`\$", r"$\1$", md)  # newer pandoc writes inline math as $`x`$
     md = re.sub(r'<span class="title-ref">(.+?)</span>', r"*\1*", md)  # RST default role: Furo shows italics
     md = re.sub(r"^``` *$\n(?=(?:(?!^```).*\n)*?^```)", "```python\n", md, flags=re.M) if False else md
     out, inside = [], False
@@ -391,6 +404,9 @@ def convert_nb(page):
             if not titled and TITLE_MD.search(s):
                 s = TITLE_MD.sub("", s, count=1)
                 titled = True
+            elif not titled and PLAIN_TITLE_MD.search(s):
+                s = PLAIN_TITLE_MD.sub("", s, count=1)
+                titled = True
             # setext headings written with roles -> ATX
             s = re.sub(r"^\{header-2\}`([^`]+)`\s*\n-{3,}\s*$", r"## \1", s, flags=re.M)
             s = re.sub(r"^\{header-3\}`([^`]+)`\s*\n[~^]{3,}\s*$", r"### \1", s, flags=re.M)
@@ -418,7 +434,7 @@ def convert_nb(page):
                 d = o.get("data", {})
                 if o.get("output_type") == "stream":
                     t = "".join(o.get("text", "")).rstrip()
-                    if t:
+                    if t and not (o.get("name") == "stderr" and KERNEL_WARNING.search(t)):
                         parts.append('```text frame="none" class="nb-output"\n' + t + "\n```")
                 elif "image/png" in d:
                     n += 1
@@ -433,8 +449,11 @@ def convert_nb(page):
                 elif "text/html" in d and "application/vnd.jupyter.widget-view+json" not in d:
                     # Markdown ends a raw HTML block at the first blank line, which would print the rest of the
                     # output (e.g. the script of an imshow figure) as text; drop blank lines to keep one block.
-                    html = re.sub(r"\n[ \t]*(?:\n[ \t]*)+", "\n", "".join(d["text/html"]))
+                    html = re.sub(r"\n[ \t]*(?:\n[ \t]*)+", "\n", "".join(d["text/html"])).strip()
+                    html = DEAD_TILES.sub("", html)
                     parts.append('<div class="nb-html">\n' + html + "\n</div>")
+                elif EMPTY_FIGURE.fullmatch("".join(d.get("text/plain", ""))):
+                    continue
                 elif "text/plain" in d and "application/vnd.jupyter.widget-view+json" not in d:
                     parts.append('```text frame="none" class="nb-output"\n' + "".join(d["text/plain"]).rstrip() + "\n```")
             if "hide-output" in tags and len(parts) > out_start:
@@ -480,7 +499,7 @@ def md_headings(page, levels):
         m = None if inside else re.match(r"^(#{2,3}) (.+?)\s*$", line)
         if m and len(m.group(1)) in levels:
             text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", m.group(2)).replace("`", "").replace("*", "")
-            text = re.sub(r"<[^>]+>", "", text).strip()
+            text = re.sub(r"\\([_*])", r"\1", re.sub(r"<[^>]+>", "", text)).strip()
             out.append((len(m.group(1)), text, slug(text)))
     return out
 

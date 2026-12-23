@@ -282,7 +282,7 @@ class EqConv(nn.Module):
         self.pad = ((k - 1) * dilation) // 2
 
     def full_weight(self, dtype=None, channels_last=False):
-        """The assembled (O*G, I*G or I, k, ...) filter, built in one copy in `dtype` and memory order."""
+        """The assembled ``(O*G, I*G or I, k, ...)`` filter, built in one copy in `dtype` and memory order."""
         gb, G, k, d = self.gb, self.gb.G, self.k, self.dim
         P = self.weight if dtype is None or dtype == self.weight.dtype else self.weight.to(dtype)
         rows, ks = self.out_feat * G, (k,) * d

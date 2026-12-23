@@ -118,3 +118,14 @@ details.nb-hide[open] > summary .nb-expanded { display: inline; }
 /* command-line reference (sphinx-argparse): each flag, then its help indented below it */
 .sl-markdown-content dl.cli-args dt { font-weight: 400; margin-top: 0.75rem; }
 .sl-markdown-content dl.cli-args dd { margin-inline-start: 1.5rem; margin-top: 0.25rem; }
+
+/* Log output saved in the notebooks uses fixed colors picked for a dark background; darken them on white (and lighten purple on black). */
+:root[data-theme='light'] .nb-html [style*='color: #cccccc'],
+:root[data-theme='light'] .nb-html [style*='color: #9e9e9e'],
+:root[data-theme='light'] .nb-html [style*='color: #808080'],
+:root[data-theme='light'] .nb-html [style*='color: #8a8a8a'] { color: #5c5c5c !important; }
+:root[data-theme='light'] .nb-html [style*='color: #00ffff'] { color: #007a87 !important; }
+:root[data-theme='light'] .nb-html [style*='color: #5c9edc'] { color: #2a6ba8 !important; }
+:root[data-theme='light'] .nb-html [style*='color: #00ff00'] { color: #0b7a0b !important; }
+:root[data-theme='light'] .nb-html [style*='color: #ff0000'] { color: #d00000 !important; }
+:root[data-theme='dark'] .nb-html [style*='color: #800080'] { color: #d070d0 !important; }

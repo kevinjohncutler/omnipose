@@ -115,7 +115,7 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
             internal variable for determining if model has been loaded, stops model loading in loop over images
 
         model_loaded: bool (optional, default False)
-            internal variable for determining if model has been loaded, used in __main__.py
+            internal variable for determining if model has been loaded, used in ``__main__.py``
 
         cuda_graph: bool (optional, default False)
             replay the network forward from a CUDA graph, one per input shape (NVIDIA GPUs, untiled

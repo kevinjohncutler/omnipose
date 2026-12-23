@@ -412,8 +412,8 @@ def concatenate_labels_to_device(masks, links=None, device=torch.device('cpu')):
     toward zero) and the int32 wrap. No host sync unless some crop has links (the shifts are then read
     back once to shift the links on the CPU).
 
-    masks: (nsample, *tyx) array (any int, float or bool dtype) or tensor; links: per-crop link lists or None.
-    Returns (clabels (nsample*dL, *tyx[1:]) int32 on device, clinks set, nsample, dL)."""
+    masks: ``(nsample, *tyx)`` array (any int, float or bool dtype) or tensor; links: per-crop link lists or None.
+    Returns (clabels ``(nsample*dL, *tyx[1:])`` int32 on device, clinks set, nsample, dL)."""
     if isinstance(masks, torch.Tensor):
         m = masks.to(device, non_blocking=True)
     else:

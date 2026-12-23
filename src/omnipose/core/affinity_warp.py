@@ -638,7 +638,7 @@ def despur(aff: torch.Tensor, fg: torch.Tensor, max_iter: int = 100, fill: bool 
 
 
 def stack_for_solver(aff: torch.Tensor, fg: torch.Tensor):
-    """(9, B, H, W), (B, H, W) -> the concatenated layout the grid solver takes: (9, B*H, W), (B*H, W), seam rows. At a seam
+    """(9, B, H, W), (B, H, W) -> the concatenated layout the grid solver takes: ``(9, B*H, W), (B*H, W)``, seam rows. At a seam
     omnipose connects a foreground pixel to itself for every step that crosses it."""
     _, B, H, W = aff.shape; a = aff.clone()
     for k in NB:
