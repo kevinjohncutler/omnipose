@@ -145,8 +145,8 @@ def test_run_evaluation_saves(monkeypatch):
         diam_mean = 30
 
         def eval(self, *a, **k):
-            masks = np.zeros((8, 8), dtype=np.int32)
-            flows = [np.zeros((2, 8, 8), dtype=np.float32)]
+            masks = np.zeros((1, 8, 8), dtype=np.int32)      # one entry per image, like the real eval
+            flows = [[np.zeros((8, 8, 3), dtype=np.uint8), np.zeros((2, 8, 8), dtype=np.float32)]]
             return masks, flows
 
     monkeypatch.setattr(runner.models, "assign_device", lambda *a, **k: ("cpu", False))
@@ -225,8 +225,8 @@ def test_run_evaluation_with_diameter(monkeypatch, diameter):
 
         def eval(self, *a, **k):
             called["diameter"] = k.get("diameter")
-            masks = np.zeros((8, 8), dtype=np.int32)
-            flows = [np.zeros((2, 8, 8), dtype=np.float32)]
+            masks = np.zeros((1, 8, 8), dtype=np.int32)      # one entry per image, like the real eval
+            flows = [[np.zeros((8, 8, 3), dtype=np.uint8), np.zeros((2, 8, 8), dtype=np.float32)]]
             return masks, flows
 
     monkeypatch.setattr(runner.models, "assign_device", lambda *a, **k: ("cpu", False))

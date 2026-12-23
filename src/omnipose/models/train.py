@@ -1,3 +1,4 @@
+"""OmniModel.train and the training loop."""
 import re
 
 from .imports import *
@@ -65,99 +66,138 @@ def train(self, train_data, train_labels, train_links=None,
           symmetry_weight=0.0, compile=None, graph_aug=None, graph_clean="complete", graph_interp="vote",
           cuda_graph=False, gpu_augment=None, gpus=None, channels_last=None, ndtorch=None, **kwargs):
 
-    """ train network with images train_data 
-    
-        Parameters
-        ------------------
+    """Train the network on images train_data.
 
-        train_data: list of arrays (2D or 3D)
+        Method of OmniModel: call it as ``model.train(...)``.
+
+        Parameters
+        ----------
+        train_data : list of arrays (2D or 3D)
             images for training
 
-        train_labels: list of arrays (2D or 3D)
+        train_labels : list of arrays (2D or 3D)
             labels for train_data, where 0=no masks; 1,2,...=mask labels
             can include flows as additional images
-            
-        train_links: list of label links
+
+        train_links : list, optional
+            One entry per image: a list of label pairs, or None for an image without links.
             These lists of label pairs define which labels are "linked",
             i.e. should be treated as part of the same object. This is how
-            Omnipose handles internal/self-contact boundaries during training. 
+            Omnipose handles internal/self-contact boundaries during training.
 
-        test_data: list of arrays (2D or 3D)
+        test_data : list of arrays (2D or 3D), optional
             images for testing
 
-        test_labels: list of arrays (2D or 3D)
+        test_labels : list of arrays (2D or 3D), optional
             See train_labels.
 
-        test_links: list of label links
+        test_links : list, optional
             See train_links.
 
-        channels: list of ints (default, None)
+        channels : list of int, optional
             channels to use for training
 
-        channel_axis: int (default, 0)
+        channel_axis : int, default 0
             axis of the image arrays that holds the channels
 
-        normalize: bool (default, True)
+        normalize : bool, default True
             normalize data so 0.0=0.01st percentile and 1.0=99.99th percentile of image intensities in each channel
 
-        save_path: string (default, None)
+        save_path : str, optional
             where to save trained model, if None it is not saved
 
-        save_every: int (default, 100)
-            save network every [save_every] epochs
+        save_every : int, default 100
+            save network every ``save_every`` epochs
 
-        learning_rate: float or list/np.ndarray (default, 0.2)
-            learning rate for training, if list, must be same length as n_epochs
+        save_each : bool, default False
+            also keep a copy of every checkpoint under its own name (suffix ``_epoch_N``). Without it each save
+            overwrites the same file; the last 9 epochs always get their own copies.
 
-        n_epochs: int (default, 500)
+        learning_rate : float, list, or np.ndarray, default 0.2
+            learning rate for training, if list, must be same length as n_epochs.
+            With SGD a single value is the peak of a schedule (10 warmup epochs, the peak, then halvings at the
+            end); with RAdam it is constant.
+
+        n_epochs : int, default 500
             how many times to go through whole training set during training
 
-        weight_decay: float (default, 0.00001)
+        momentum : float, default 0.9
+            momentum of the SGD optimizer
 
-        SGD: bool (default, True) 
+        weight_decay : float, default 0.00001
+            weight decay of the optimizer
+
+        SGD : bool, default True
             use SGD as optimization instead of RAdam
 
-        batch_size: int (optional, default 8)
+        batch_size : int, default 8
             number of tyx-sized patches to run simultaneously on the GPU
             (can make smaller or bigger depending on GPU memory usage)
 
-        num_workers: int (optional, default -1)
+        num_workers : int, default -1
             number of dataloader workers; -1 picks a number automatically
             (workers when a GPU is available, none otherwise)
 
-        nimg_per_epoch: int (optional, default None)
-            minimum number of images to train on per epoch, 
+        nimg_per_epoch : int, optional
+            minimum number of images to train on per epoch,
             with a small training set (< 8 images) it may help to set to 8
 
-        do_rescale: bool (default, False)
-            Deprecated. Rescale each training image by its median cell diameter to diam_mean. Omnipose models are
+        do_rescale : bool, default False
+            Deprecated. Rescale each training image so its mean cell diameter matches diam_mean. Omnipose models are
             trained without it (the augmentation draws scales from scale_range instead).
 
-        min_train_masks: int (default, 5)
+        min_train_masks : int, default 5
             minimum number of masks an image must have to use in training set
 
-        netstr: str (default, None)
+        netstr : str, optional
             name of network, otherwise saved with name as params + training start time
-            
-        tyx: int, tuple (default, 224x224 in 2D, 128x128x128 in 3D)
-            size of image patches used for training
 
-        cuda_graph: bool (default, False)
+        tyx : tuple of int, optional
+            size of image patches used for training, one value per spatial dimension, e.g. (224, 224).
+            None means (224, 224) in 2D and (128, 128, 128) in 3D. Values are rounded up to a multiple of 8.
+
+        timing : bool, default False
+            print data loading and step times
+
+        affinity_field : bool, default False
+            experimental: use the number of affinity links of each pixel as the scalar field instead of the
+            distance field
+
+        sym_kernels : bool, default False
+            keep every convolution kernel equal to its mirror image (all spatial axes flipped) while training
+
+        symmetry_weight : float, default 0.0
+            any value above 0 adds a flip-consistency term to the loss, with extra flipped forward passes each
+            step; the size of the value makes no difference
+
+        graph_aug : bool, optional
+            augment the affinity graph instead of the labels (core/affinity_warp.py, 2D only). None: on for 2D
+            Omnipose models, off otherwise.
+
+        graph_clean : str, default 'complete'
+            with graph_aug, what happens to the spurs left in the warped graph: ``'complete'``, ``'blocks'``,
+            ``'support'``, ``'none'``, ``'redecide'``, ``'fg'``, or ``'graph'``
+            (see affinity_warp.graph_to_flows_batch)
+
+        graph_interp : str, default 'vote'
+            with graph_aug, how the graph is resampled: ``'vote'`` or ``'nearest'`` (see affinity_warp.vote_sources)
+
+        cuda_graph : bool, default False
             run each step's forward, loss, and backward as a CUDA graph (NVIDIA GPUs only), captured once
             per input shape after a few ordinary steps, and likewise the flow labels computed from each
-            batch's masks. Removes the CPU cost of launching hundreds of small
-            kernels, so it helps most where the step is short (2D, mixed precision: 1.54x on an RTX 4090)
-            and little where the GPU is the bottleneck (3D). Works with compile (the compiled network is captured too); ignored with multi-GPU DataParallel.
+            batch's masks. Removes the CPU cost of launching hundreds of small kernels, so it helps
+            most where the step is short (2D, mixed precision: 1.54x on an RTX 4090) and little where the GPU is the bottleneck (3D). Works with compile
+            (the compiled network is captured too); ignored with multi-GPU DataParallel.
 
-        gpu_augment: None or bool (default, None)
+        gpu_augment : bool, optional
             augment each batch on the GPU in the main process, batched (transforms.augment_gpu), right before
             the flow labels, with the training images kept on the GPU. Dataloader workers (if any) then only
             fetch arrays. NVIDIA and Apple GPUs; ignored elsewhere. Same augmentation families and parameter
             distributions as the per-crop path, not the same random stream. None: on for the graph route
             (2D) on a GPU, off otherwise.
 
-        gpus: None, int, or list of CUDA device ids (default, None)
-            train on several GPUs with DistributedDataParallel, one process per GPU. An int N uses the
+        gpus : int or list of int, optional
+            CUDA devices: train on several GPUs with DistributedDataParallel, one process per GPU. An int N uses the
             model's device plus the next N-1 GPUs; a list names the devices (the model's device, if listed,
             runs first). The calling process is rank 0 on the model's device: logging, the training log, the
             loss history, checkpoints, ``_epoch_callback``, and the returned model all live there, as in
@@ -168,42 +208,47 @@ def train(self, train_data, train_labels, train_links=None,
             and N times fewer steps per epoch, except that BatchNorm statistics are per GPU (running
             statistics are averaged across GPUs every epoch). Works with cuda_graph (the whole step,
             including the gradient all-reduce and the update, is captured; set the environment variable
-            OMNIPOSE_DDP_GRAPH=eager_allreduce to capture forward and backward only and all-reduce
+            ``OMNIPOSE_DDP_GRAPH=eager_allreduce`` to capture forward and backward only and all-reduce
             eagerly), gpu_augment, compile, and ndtorch-converted networks. Needs NCCL (Linux) for
             cuda_graph; elsewhere the gloo backend is used without graphs. ``gpus=1`` trains on one GPU and
             skips the automatic DataParallel calibration that otherwise runs on multi-GPU machines. Inside an
             already initialized process group (torchrun), each process trains as its rank without spawning.
 
-        compile: None or bool (default, None)
-            run the network through torch.compile while training (eval stays uncompiled), with every batch full. None: on
-            for runs long enough to pay for the first compile (_COMPILE_AFTER: 5000 steps in 2D on NVIDIA, 1000 on a Mac),
-            off in 3D on NVIDIA. For runs that would take over 20 minutes on NVIDIA, it is timed against the uncompiled step
-            once per GPU and network instead (models/step_tuning.py), and the faster one is used. The first run with a given batch and crop size, precision, GPU, and PyTorch version compiles
-            for 10 to 25 s on a Mac and up to about 2 minutes on NVIDIA; the result is kept in ~/.cache/torch/inductor and
-            later runs start in seconds.
+        compile : bool, optional
+            run the network through torch.compile while training (eval stays uncompiled), with every batch full. None: on a
+            Mac, on for runs of at least 1000 steps. On NVIDIA, runs that would take over 20 minutes time it against the
+            uncompiled step, once per GPU and network, and use the faster one (models/step_tuning.py); shorter runs stay
+            uncompiled. Where that timing is off or unavailable, 2D runs of at least 5000 steps on NVIDIA are compiled and
+            3D runs are not (``_COMPILE_AFTER``). The first run with a given
+            batch and crop size, precision, GPU, and PyTorch version compiles for 10 to 25 s on a Mac and up to about 2 minutes on NVIDIA;
+            the result is kept in ``~/.cache/torch/inductor`` and later runs start in seconds.
 
-        ndtorch: None or bool (default, None)
+        ndtorch : bool, optional
             train with ndtorch's convolution, batch-norm, and upsampling kernels (Metal and Triton) in place of
             PyTorch's: the same network, weights, and gradients to rounding. PyTorch's layers are put back after
-            training. None: on when the ndtorch package is installed. M5 Max, one step
+            training. None: on for NVIDIA and Apple GPUs when the ndtorch package is installed. M5 Max, one step
             of the U-Net: 3D fp32 854 to 262 ms, 3D mixed 933 to 131 ms, 2D mixed 197 to 137 ms.
 
-        do_autocast: None or bool (default, None)
+        do_autocast : bool, optional
             mixed-precision training (float16 autocast with a gradient scaler). None picks it for 3D on
-            NVIDIA GPUs and full fp32 otherwise. In 3D it matched exact fp32 quality (sim3dwgpu, 600 epochs:
+            NVIDIA GPUs with tensor cores and full fp32 otherwise. A step whose loss is not finite in mixed
+            precision is repeated in full precision. In 3D it matched exact fp32 quality (simulated volumes, 600 epochs:
             Jaccard index at IoU 0.8 of 0.430 against 0.402) at 2.6x less time per epoch, and with
             channels-last a step is 5.7x faster than stock eager fp32 on an RTX 4090. Pass False for fp32.
 
-        channels_last: None or bool (default, None)
+        channels_last : bool, optional
             train with the network's activations and filters in channels-last order (NHWC in 2D, NDHWC in
             3D), the order cuDNN's tensor-core convolutions read and write, so no layout transposes run
-            around each convolution. None picks the order timed as faster on this GPU (models/step_tuning.py), or for short runs the
-            one measured for the precision and dimension
-            (_CHANNELS_LAST_AUTO: channels-last for 2D and 3D autocast on NVIDIA GPUs, channels-first for fp32,
+            around each convolution. None picks the order timed as faster on this
+            GPU (models/step_tuning.py), or for short runs the one measured for the precision and dimension
+            (``_CHANNELS_LAST_AUTO``: channels-last for 2D and 3D autocast on NVIDIA GPUs, channels-first for fp32,
             where the exact and TF32 kernels are faster channels-first). The network is switched back to
             channels-first when training ends, so evaluation and saved weights are unchanged.
 
-
+        Returns
+        -------
+        model_path : str or None
+            path of the last saved network file (None when save_path is None); also stored in self.pretrained_model
     """
     
     if "rescale_factor" in kwargs:
@@ -218,6 +263,8 @@ def train(self, train_data, train_labels, train_links=None,
     # Elements (numpy arrays) are replaced, not modified in-place, so a list copy suffices.
     train_data = list(train_data)
     train_labels = list(train_labels)
+    if train_links is None:
+        train_links = [None] * len(train_data)
 
     # --- Detect lazy mode: train_data is file paths rather than arrays ---
     lazy = len(train_data) > 0 and isinstance(train_data[0], (str, os.PathLike))
