@@ -26,6 +26,18 @@ def _edge_speed(v, depth, min_depth):
     return torch.where(depth < min_depth, boost, torch.ones_like(boost))
 
 
+def _depth_steps(min_depth, dim, niter):
+    """Number of steps (at most niter) after which the depth no longer has to be checked, which keeps min_depth cheap.
+
+    At full speed, depth grows by at least 1 / dim per unit of travel, even in a right-angled corner where dim faces
+    meet, so a travel of dim * min_depth is enough on clean flow. Noisy flow gets 1.5 times that."""
+    travel, t = 0., 0
+    while travel < 1.5 * dim * min_depth and t < niter:
+        travel += 1 / step_factor(t, dim)
+        t += 1
+    return t
+
+
 def _sample_flow_grid(dP_t, positions, sizes, dim):
     """Sample flow at scattered positions using grid_sample (bilinear).
 
@@ -67,6 +79,7 @@ def _follow_flows_sparse(flow, mask, niter, device, suppress=False, interp=True,
     interp: bool, if True prefer bilinear; suppress=True forces nearest to match steps_batch
     dist: (*spatial) torch tensor, predicted distance to the cell edge (needed for min_depth)
     min_depth: float, with suppress, pixels move at least one pixel per (undamped) step until dist reaches it
+        (checked for the first _depth_steps steps)
 
     Returns
     -------
@@ -110,16 +123,18 @@ def _follow_flows_sparse(flow, mask, niter, device, suppress=False, interp=True,
         # sample the distance together with the flow
         flow_norm = torch.cat((flow_norm, dist.to(flow_norm)[None, None]), dim=1)
         half = torch.tensor(shape, dtype=torch.float32, device=device).view(dim, 1) / 2     # normalized -> pixels
-    nchan = flow_norm.shape[1]
+        flow_only, ndeep = flow_norm[:, :dim], _depth_steps(min_depth, dim, niter)
 
     if suppress:
         # Pre-sample at starting position (matches steps_batch's dPt0 initialization)
         dPt0 = F_gs(flow_norm, _grid(pt), mode=mode, align_corners=True,
-                    padding_mode='zeros').view(nchan, -1)[:dim].clone()
+                    padding_mode='zeros').view(flow_norm.shape[1], -1)[:dim].clone()
 
     for t in range(niter):
+        if deepen and t == ndeep:
+            deepen, flow_norm = False, flow_only
         dPt = F_gs(flow_norm, _grid(pt), mode=mode, align_corners=True,
-                   padding_mode='zeros').view(nchan, -1)
+                   padding_mode='zeros').view(flow_norm.shape[1], -1)
 
         if suppress:
             depth = dPt[dim:]
@@ -180,7 +195,7 @@ def steps_batch(p, dP, niter, omni=True, suppress=True, interp=True,
     """Euler integration of pixel locations p subject to flow dP for niter steps in N dimensions.
 
     With suppress, dist (B, *spatial), and min_depth > 0, pixels move at least one pixel per (undamped) step until
-    the predicted distance to the cell edge at their position reaches min_depth."""
+    the predicted distance to the cell edge at their position reaches min_depth (see _depth_steps)."""
     align_corners = True
 
     interp = interp and not suppress
@@ -214,7 +229,8 @@ def steps_batch(p, dP, niter, omni=True, suppress=True, interp=True,
     if deepen:
         # sample the distance together with the flow
         flow = torch.cat((flow, dist.to(flow)[:, None]), dim=1)
-        half = torch.tensor(list(shape), dtype=flow.dtype, device=flow.device).view([1, d] + [1] * d) / 2
+        half = torch.tensor(list(shape), dtype=flow.dtype, device=flow.device).view([1, d] + [1] * d) / 2     # normalized -> pixels
+        flow_only, ndeep = flow[:, :d], _depth_steps(min_depth, d, niter)
 
     if omni and suppress:
         dPt0 = torch.nn.functional.grid_sample(flow, pt, mode=mode, align_corners=align_corners)[:, :d].clone()
@@ -222,6 +238,8 @@ def steps_batch(p, dP, niter, omni=True, suppress=True, interp=True,
     for t in range(niter):
         if calc_trace and t > 0:
             trace[:, t].copy_(pt)
+        if deepen and t == ndeep:
+            deepen, flow = False, flow_only
 
         dPt = torch.nn.functional.grid_sample(flow, pt, mode=mode,
                                               align_corners=align_corners)
