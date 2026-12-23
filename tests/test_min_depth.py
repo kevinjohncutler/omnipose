@@ -10,7 +10,7 @@ import torch
 
 from omnipose import core
 from omnipose.core.flows import masks_to_flows_batch
-from omnipose.core.steps import _edge_speed, _follow_flows_sparse, steps_batch
+from omnipose.core.steps import _depth_steps, _edge_speed, _follow_flows_sparse, steps_batch
 
 CPU = torch.device("cpu")
 
@@ -69,6 +69,17 @@ def test_edge_speed_only_raises_slow_shallow_pixels():
     depth = torch.tensor([[[0.5, 2.0, 0.5, 0.5]]])
     out = v * _edge_speed(v, depth, 1.25)
     assert torch.allclose(out[0].norm(dim=0), torch.tensor([1.0, 0.1, 5.0, 0.0]))
+
+
+def test_depth_is_checked_only_in_the_first_steps():
+    """1.5 * dim * min_depth of travel, not every step: that made the travel 2.5 times slower in 2D."""
+    from omnipose.core.fields import step_factor
+    for dim in (2, 3, 4):
+        n = _depth_steps(1.25, dim, 200)
+        travel = np.cumsum([1 / step_factor(t, dim) for t in range(n)])
+        assert travel[-1] >= 1.5 * dim * 1.25 > travel[-2] and n < 30
+    assert _depth_steps(0, 2, 200) == 0
+    assert _depth_steps(50, 2, 200) == 200      # the travel grows like log(t) in 2D and never gets there
 
 
 @pytest.mark.parametrize("dim", [2, 3])
