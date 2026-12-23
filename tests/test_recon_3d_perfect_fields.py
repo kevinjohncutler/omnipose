@@ -185,16 +185,23 @@ def test_flow_threshold_keeps_cells_cut_by_the_image_edge(dim, affinity_seg):
 
 
 def test_3d_defaults_keep_dividing_cells_whole(monkeypatch):
-    """Too little damping carries the two halves of a deeply constricted cell apart, which splits it."""
+    """Too little damping carries the two halves of a deeply constricted cell apart, which splits it.
+
+    Without damping, whether one given cell splits can hinge on rounding (it differed between machines), so this counts
+    splits over three cells, each with four small noise patterns added to its flow."""
     n, r = 44, 5.955
-    axis = np.array([-0.3954, -0.807, 0.4387])
     pos = np.stack(np.mgrid[:n, :n, :n], -1) - n // 2
     s = np.linspace(-0.5, 0.5, 160)[::2] * 5 * r
-    radius = r * (1 - 0.7 * np.exp(-(s / (0.55 * r)) ** 2))        # waist 30% of the full width
-    lab = (np.min([np.linalg.norm(pos - c * axis, axis=-1) - q for c, q in zip(s, radius)], 0) < 0).astype(np.int32)
-    flows, dist = _perfect_fields(lab)
     kw = dict(dim=3, nclasses=2, omni=True, use_gpu=True, device=torch.device("cpu"))
-    count = lambda: len(np.unique(np.asarray(core.compute_masks(flows, dist, **kw)[0]))) - 1
-    assert count() == 1
+    fields, rng = [], np.random.default_rng(0)
+    for axis, waist in (((-0.03, 0.83, 0.56), 0.3), ((0.27, -0.75, -0.6), 0.2), ((-0.41, 0.38, 0.83), 0.2)):
+        axis = np.array(axis) / np.linalg.norm(axis)
+        radius = r * (1 - (1 - waist) * np.exp(-(s / (0.55 * r)) ** 2))        # waist as a share of the full width
+        lab = (np.min([np.linalg.norm(pos - c * axis, axis=-1) - q for c, q in zip(s, radius)], 0) < 0).astype(np.int32)
+        flows, dist = _perfect_fields(lab)
+        fields += [(flows + 0.01 * rng.standard_normal(flows.shape, np.float32), dist) for _ in range(4)]
+    counts = lambda: [len(np.unique(np.asarray(core.compute_masks(f, d, **kw)[0]))) - 1 for f, d in fields]
+    assert counts() == [1] * 12
     _damp_as(monkeypatch, 0)
-    assert count() > 1, "the cell no longer shows the split this guards against"
+    split = counts()
+    assert sum(c > 1 for c in split) >= 3, f"the cells no longer show the split this guards against: {split}"
