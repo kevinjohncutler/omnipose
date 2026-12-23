@@ -144,6 +144,21 @@ def test_backward_runs_and_params_get_grads():
     assert all(p.grad is not None for p in net.parameters() if p.requires_grad)      # all but the input scale
 
 
+def test_untied_parameters_train_at_the_full_rate():
+    from types import SimpleNamespace
+    from omnipose.models import train
+    net = EquivariantUnetND([1, 16, 32], 4, 3, dim=2, group='d4')
+    me = SimpleNamespace(net=net, device=torch.device('cpu'))
+    train._set_optimizer(me, 0.1 * net.lr_scale, 0.9, 0.0, SGD=True)
+    for lr in (0.1, 0.02):
+        train._set_learning_rate(me, lr * net.lr_scale)
+        rate = {id(p): g['lr'] for g in me.optimizer.param_groups for p in g['params']}
+        assert set(rate) == {id(p) for p in net.parameters()}
+        full = [k for k, p in net.named_parameters() if abs(rate[id(p)] - lr) < 1e-9]
+        assert full == ['down.0.proj.norm.weight', 'down.0.proj.norm.bias', 'down.0.conv.0.norm.bias', 'output.bs']
+        assert sum(abs(r - lr / 8) < 1e-9 for r in rate.values()) == len(rate) - 4
+
+
 def test_omnimodel_builds_saves_and_reloads_eq_unet(tmp_path):
     from omnipose import models
     m = models.OmniModel(gpu=False, pretrained_model=False, nclasses=3, nchan=1, dim=2, omni=True,
