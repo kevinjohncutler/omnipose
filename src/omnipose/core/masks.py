@@ -24,7 +24,7 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                   min_size=None, max_size=None, hole_size=None, omni=True,
                   calc_trace=False, verbose=False, use_gpu=False, device=None, nclasses=2,
                   dim=2, eps=None, flow_factor=1, debug=False, override=False, suppress=None, despur=False,
-                  connectivity=None, min_depth=2.0):
+                  connectivity=None, min_depth=1.5):
     """Compute masks using dynamics from dP, dist, and boundary outputs.
 
     connectivity: int, 1 to dim (optional)
@@ -36,11 +36,12 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
         how deep, in pixels of the predicted distance field, pixels must get into their cell before they move at
         the speed of the predicted flow. Until then they move at full speed, using only the direction of the flow,
         so that pixels at a cell edge, where the flow is weak and noisy, do not stay there and join neighboring
-        cells. 0 turns this off; large values can split thin cells. Used only with suppress
+        cells. 0 turns this off. Larger values merge fewer cells but cut more of them, mostly thin ones: 1.5 was the
+        best balance on simulated 3D cells 6 to 10 pixels wide. Used only with suppress
         (the default) and not with affinity_seg, which compares displacements instead. None means the default.
     """
     if min_depth is None:
-        min_depth = 2.0
+        min_depth = 1.5
 
     pad = 0
     if do_3D:
