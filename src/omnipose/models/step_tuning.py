@@ -23,7 +23,7 @@ import torch
 
 log = logging.getLogger(__name__)
 ORDER_STEPS = 500
-COMPILE_SECONDS = 3600.0
+COMPILE_SECONDS = 1200.0
 MARGIN = 0.03                       # compile must win by this much: it also has to load at the start of every run
 
 

@@ -53,6 +53,7 @@ def test_short_runs_do_not_compile(fake):
     asked = fake(0.26, 0.19, 0.22, 0.10)
     assert pick(st.ORDER_STEPS - 1) is None and not asked
     assert pick(2000) == (False, True) and asked == [(False, False), (False, True)]
+    assert pick(8000) == (True, True) and len(asked) == 4               # 25 minutes at 0.19 s per step
 
 
 def test_compile_must_win_clearly_and_be_possible(fake):
