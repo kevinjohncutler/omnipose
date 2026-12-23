@@ -342,6 +342,15 @@ def _use_ndtorch(self, requested):
     return True
 
 
+def _ndtorch_layers(net, undo=False):
+    """Switch ``net`` to ndtorch's layers and back. ``fuse`` runs each batch norm + ReLU + padding of the U-Net as one
+    operation when the step is not compiled; ndtorch before 0.3.0 does not have it."""
+    import ndtorch
+    ndtorch.convert(net, undo=undo)
+    if hasattr(ndtorch, 'fuse'):
+        ndtorch.fuse(net, undo=undo)
+
+
 # Steps after which compiling has paid for itself even from an empty cache (measured, rounded up), by device and dimension. 2D mixed
 # precision with ndtorch 0.2.1, seconds per epoch, best memory order: RTX 5060 Ti 1.73 to 1.55, TITAN RTX 2.29 to 1.86. 3D on NVIDIA
 # is not here: a compiled channels-last step was slower on the RTX 5060 Ti (52 to 58 ms).
@@ -1271,8 +1280,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     # ------------------------------------------------------------------ #
     self._ndtorch = _use_ndtorch(self, ndtorch)
     if self._ndtorch:
-        from ndtorch import convert
-        convert(self.net)
+        _ndtorch_layers(self.net)
         models_logger.info('>>>> Training with ndtorch kernels (ndtorch=False for PyTorch\'s)')
 
     # ------------------------------------------------------------------ #
@@ -1740,8 +1748,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         self.cuda_graph = False
         self._gpu_augment = None       # frees the GPU source cache
         if self._ndtorch:
-            from ndtorch import convert
-            convert(self.net, undo=True)
+            _ndtorch_layers(self.net, undo=True)
             self._ndtorch = False
         if isinstance(self.net, nn.parallel.DistributedDataParallel):
             self.net = self.net.module     # eval and save use the plain network
