@@ -177,7 +177,7 @@ def train(self, train_data, train_labels, train_links=None,
         compile: None or bool (default, None)
             run the network through torch.compile while training (eval stays uncompiled), with every batch full. None: on
             for runs long enough to pay for the first compile (_COMPILE_AFTER: 5000 steps in 2D on NVIDIA, 1000 on a Mac),
-            off in 3D on NVIDIA. For runs that would take over an hour on NVIDIA, it is timed against the uncompiled step
+            off in 3D on NVIDIA. For runs that would take over 20 minutes on NVIDIA, it is timed against the uncompiled step
             once per GPU and network instead (models/step_tuning.py), and the faster one is used. The first run with a given batch and crop size, precision, GPU, and PyTorch version compiles
             for 10 to 25 s on a Mac and up to about 2 minutes on NVIDIA; the result is kept in ~/.cache/torch/inductor and
             later runs start in seconds.
