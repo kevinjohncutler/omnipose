@@ -58,7 +58,7 @@ def test_noisy_edges_do_not_merge_cells(path):
         run = lambda **k: core.compute_masks(flows, dist, dim=dim, nclasses=2, omni=True, flow_threshold=0.,
                                              use_gpu=path.endswith("sparse"), device=CPU, **k)[0]
     default, off = run(), run(min_depth=0)
-    assert np.array_equal(default, run(min_depth=2.0)) and np.array_equal(default, run(min_depth=None))
+    assert np.array_equal(default, run(min_depth=1.5)) and np.array_equal(default, run(min_depth=None))
     a, b = _found(lab, default), _found(lab, off)
     gain = 0 if path == "2d_steps_batch" else 0.2      # compute_masks normalizes the flow, which is enough for this scene in 2D
     assert a >= 0.8 and a >= b + gain, f"cells found: {a:.2f} by default, {b:.2f} with min_depth=0"

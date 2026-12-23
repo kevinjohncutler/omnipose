@@ -74,8 +74,8 @@ WIDGETS: list[WidgetSpec] = [
         name="min_depth",
         label="depth",
         kind="slider",
-        default=2.0, min=0.0, max=4.0, step=0.05,
-        help="Pixels move at full speed until this deep in their cell. Higher → fewer merged cells. "
+        default=1.5, min=0.0, max=4.0, step=0.05,
+        help="Pixels move at full speed until this deep in their cell. Higher → fewer merged cells, but thin cells can be cut. "
              "0 = off. Not used in affinity mode.",
         group="Parameters",
     ),
