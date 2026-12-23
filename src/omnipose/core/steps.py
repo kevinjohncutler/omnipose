@@ -30,9 +30,9 @@ def _depth_steps(min_depth, dim, niter):
     """Number of steps (at most niter) after which the depth no longer has to be checked, which keeps min_depth cheap.
 
     At full speed, depth grows by at least 1 / dim per unit of travel, even in a right-angled corner where dim faces
-    meet, so a travel of dim * min_depth is enough on clean flow. Noisy flow gets 1.5 times that."""
+    meet, so a travel of dim * min_depth is enough."""
     travel, t = 0., 0
-    while travel < 1.5 * dim * min_depth and t < niter:
+    while travel < dim * min_depth and t < niter:
         travel += 1 / step_factor(t, dim)
         t += 1
     return t
@@ -159,10 +159,10 @@ def _follow_flows_sparse(flow, mask, niter, device, suppress=False, interp=True,
     return p, inds
 
 
-def follow_flows_batch(dP, niter, omni=True, suppress=False, interp=True, dist=None, min_depth=0):
+def follow_flows_batch(dP, niter, omni=True, suppress=False, interp=True, dist=None, min_depth=0, mask=None):
     """Batched dense Euler integration. GPU in, GPU out.
 
-    Tracks every pixel in the image simultaneously across the batch.
+    Tracks every pixel in the image simultaneously across the batch, or only the pixels in mask.
     dP should already be scaled (e.g. divided by 5).
 
     Args:
@@ -170,24 +170,30 @@ def follow_flows_batch(dP, niter, omni=True, suppress=False, interp=True, dist=N
         niter: int, integration steps.
         dist:  ``(B, *spatial)`` predicted distance to the cell edge (needed for min_depth).
         min_depth: float, see steps_batch.
+        mask:  ``(B, *spatial)`` bool; pixels outside it keep their own coordinates.
 
     Returns:
         p: ``(B, D, *spatial)`` float tensor on device, final pixel positions.
     """
     B, D, *spatial = dP.shape
-    N = 1
-    for s in spatial:
-        N *= s
+    grid = torch.meshgrid([torch.arange(s, device=dP.device, dtype=torch.float32) for s in spatial], indexing='ij')
+    grid = torch.stack(grid).reshape(D, -1)                               # (D, N)
+    kw = dict(omni=omni, suppress=suppress, interp=interp, calc_trace=False, dist=dist, min_depth=min_depth)
+    if mask is None:
+        final_p, _ = steps_batch(grid[None].expand(B, -1, -1).clone(), dP, niter, **kw)   # (B, D, N)
+        return final_p.reshape(B, D, *spatial)
 
-    coords = [torch.arange(s, dtype=torch.float32, device=dP.device) for s in spatial]
-    mesh   = torch.stack(torch.meshgrid(coords, indexing='ij'))  # (D, *spatial)
-    # (B, D, N) — same initial grid for every image in batch
-    p_flat = mesh.reshape(D, N).unsqueeze(0).expand(B, -1, -1).contiguous()
-
-    final_p, _ = steps_batch(p_flat, dP, niter,
-                              omni=omni, suppress=suppress, interp=interp,
-                              calc_trace=False, dist=dist, min_depth=min_depth)  # (B, D, N)
-    return final_p.reshape(B, D, *spatial)
+    # The pixels of each image, padded to the same number with copies of pixel 0
+    b, i = mask.reshape(B, -1).nonzero(as_tuple=True)
+    out = grid[None].repeat(B, 1, 1)
+    if len(i):
+        n = mask.reshape(B, -1).sum(dim=1)                                # (torch.bincount takes 0.1 s on Apple GPUs)
+        j = torch.arange(len(i), device=dP.device) - (n.cumsum(0) - n)[b]
+        px = torch.zeros((B, int(n.max())), dtype=torch.long, device=dP.device)
+        px[b, j] = i
+        final_p, _ = steps_batch(grid[:, px].transpose(0, 1).contiguous(), dP, niter, **kw)
+        out[b, :, i] = final_p.reshape(B, D, -1)[b, :, j]
+    return out.reshape(B, D, *spatial)
 
 
 def steps_batch(p, dP, niter, omni=True, suppress=True, interp=True,

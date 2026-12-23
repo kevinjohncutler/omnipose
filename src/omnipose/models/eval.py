@@ -234,7 +234,7 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
     if _mask_kw.get("rescale_factor") is None: _mask_kw["rescale_factor"] = 1.0
     if _mask_kw.get("min_size")       is None: _mask_kw["min_size"]       = 15
     if _mask_kw.get("flow_factor")    is None: _mask_kw["flow_factor"]    = 1.0   # >1 amplifies 3D flows; see core.compute_masks
-    if _mask_kw.get("min_depth")      is None: _mask_kw["min_depth"]      = 1.25  # 0 = off; see core.compute_masks
+    if _mask_kw.get("min_depth")      is None: _mask_kw["min_depth"]      = 2.0  # 0 = off; see core.compute_masks
     _mask_kw.setdefault("max_size", None)
     _mask_kw.setdefault("interp", True)
     _mask_kw.setdefault("cluster", False)
@@ -446,7 +446,8 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
         # Only in 2D with the default niter: this path does not apply the user's niter,
         # flow_factor, or div_rescale, which compute_masks does (3D example: 37 masks vs 113).
         _gpu_batch = (compute_masks and len(set(_shapes)) == 1
-                      and self.dim == 2 and _mask_kw.get("niter") is None)
+                      and self.dim == 2 and _mask_kw.get("niter") is None
+                      and not _mask_kw["affinity_seg"])    # the affinity path follows the flow its own way
         _pre = {}  # i → (iscell_np, p_np)
 
         # Resolve suppress: match compute_masks default (True for omni)
@@ -473,7 +474,7 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
                 # Dense batched Euler integration — GPU in, GPU out
                 _p_batch = follow_flows_batch(
                     _dP / 5., _niter, omni=omni, suppress=_suppress,
-                    dist=_dt, min_depth=_mask_kw["min_depth"]
+                    dist=_dt, min_depth=_mask_kw["min_depth"], mask=_iscell
                 )  # (B, D, *spatial)
 
                 # one download each for the whole batch, not two per image

@@ -1,6 +1,5 @@
 from __future__ import annotations
 from .imports import *
-from .imports import _hysteresis_threshold_torch
 
 from .affinity import (
     _despur,
@@ -12,7 +11,7 @@ from .affinity import (
     get_neighbors_torch,
 )
 from .diam import diameters, dist_to_diam
-from .fields import div_rescale
+from .fields import div_rescale, div_rescale_torch
 from .flows import masks_to_flows_batch
 from .steps import steps_batch, _follow_flows_sparse
 
@@ -25,7 +24,7 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                   min_size=None, max_size=None, hole_size=None, omni=True,
                   calc_trace=False, verbose=False, use_gpu=False, device=None, nclasses=2,
                   dim=2, eps=None, flow_factor=1, debug=False, override=False, suppress=None, despur=False,
-                  connectivity=None, min_depth=1.25):
+                  connectivity=None, min_depth=2.0):
     """Compute masks using dynamics from dP, dist, and boundary outputs.
 
     connectivity: int, 1 to dim (optional)
@@ -37,11 +36,11 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
         how deep, in pixels of the predicted distance field, pixels must get into their cell before they move at
         the speed of the predicted flow. Until then they move at full speed, using only the direction of the flow,
         so that pixels at a cell edge, where the flow is weak and noisy, do not stay there and join neighboring
-        cells. 0 turns this off; values above about 1.5 can split thin cells. Used only with suppress
+        cells. 0 turns this off; large values can split thin cells. Used only with suppress
         (the default) and not with affinity_seg, which compares displacements instead. None means the default.
     """
     if min_depth is None:
-        min_depth = 1.25
+        min_depth = 2.0
 
     pad = 0
     if do_3D:
@@ -69,9 +68,7 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                 if use_gpu and device is not None:
                     # Torch-native hysteresis — stays on GPU, expects (N,C,*spatial)
                     dist_t = torch.as_tensor(dist, dtype=torch.float32).to(device)
-                    iscell = _hysteresis_threshold_torch(
-                        dist_t[None, None], mask_threshold - 1, mask_threshold
-                    ).squeeze()
+                    iscell = _hysteresis(dist_t, mask_threshold - 1, mask_threshold)
                 else:
                     iscell = filters.apply_hysteresis_threshold(dist, mask_threshold - 1, mask_threshold)
             else:
@@ -251,14 +248,15 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
         else:
             # ═══ Existing numpy path (non-affinity) ═══
             iscell_np = iscell.cpu().numpy() if iscell_is_tensor else np.asarray(iscell)
-            iscell_pad = np.pad(iscell_np, pad)
-            coords = np.array(np.nonzero(iscell_pad)).astype(np.int32)
+            iscell_pad = iscell_np
             shape = iscell_pad.shape
 
             # With p given (eval's batched GPU Euler path) the rescaled flow and niter feed nothing below
             # (they are used only by the integration and by get_masks_cp), so skip div_rescale and diameters.
             _need_flow = p is None or not (omni or override)
-            if not _need_flow:
+            # GPU-native path: the flow stays on the device from rescaling to the final positions
+            _flow_gpu = p is None and use_gpu and omni and suppress and not calc_trace
+            if not _need_flow or _flow_gpu:
                 dP_ = dP
             elif omni:
                 if suppress:
@@ -274,27 +272,25 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
             else:
                 dP_ = dP * iscell / 5.
 
-            dP_pad = np.pad(dP_, pad_seq)
-            dt_pad = np.pad(dist, pad)
-            bd_pad = np.pad(bd, pad)
+            dP_pad, dt_pad, bd_pad = dP_, dist, bd            # no padding on this path (pad = 0)
             bounds = None
 
             if niter is None and _need_flow:
                 niter = int(diameters(iscell, dist))
 
             if p is None:
-                if use_gpu and omni and suppress and not calc_trace:
-                    # GPU-native sparse path: avoids full-image meshgrid + steps_batch overhead
-        
-                    _device = device if device is not None else (torch_GPU if use_gpu else torch_CPU)
-                    dP_t = torch.as_tensor(dP_pad, dtype=torch.float32).to(_device)
-                    mask_t = torch.as_tensor(iscell_pad, dtype=torch.float32).to(_device)
+                if _flow_gpu:
+                    _device = device if device is not None else torch_GPU
+                    mask_t = torch.as_tensor(iscell, dtype=torch.float32).to(_device)
+                    dP_t = div_rescale_torch(torch.as_tensor(dP, dtype=torch.float32).to(_device), mask_t)
+                    dP_t = dP_t / rescale_factor * (flow_factor if dim > 2 else 1)
                     p_torch, _ = _follow_flows_sparse(dP_t, mask_t, niter=niter, device=_device,
                                                       suppress=True, interp=interp,
                                                       dist=torch.as_tensor(dt_pad), min_depth=min_depth)
                     p = p_torch.cpu().numpy()
                     tr = []
                 else:
+                    coords = np.array(np.nonzero(iscell_pad)).astype(np.int32)
                     p, coords, tr = follow_flows(dP_pad, dt_pad, coords, niter=niter, interp=interp,
                                                  use_gpu=use_gpu, device=device, omni=omni,
                                                  suppress=suppress, min_depth=min_depth,
@@ -313,12 +309,11 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
 
             if omni or override:
                 steps, inds, idx, fact, sign = utils.kernel_setup(dim)
-                labels, _ = get_masks(p, bd_pad, dt_pad, iscell_pad, coords, nclasses, cluster=cluster,
+                labels, _ = get_masks(p, bd_pad, dt_pad, iscell_pad, None, nclasses, cluster=cluster,
                                       connectivity=connectivity,
                                       diam_threshold=diam_threshold, verbose=verbose,
                                       eps=eps)
                 affinity_graph = None
-                coords = np.nonzero(labels)
             else:
                 labels = get_masks_cp(p, iscell=iscell_pad,
                                       flows=dP_pad if flow_threshold > 0 else None,
@@ -346,8 +341,6 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
             ratio = np.array(resize_pad) / np.array(labels.shape)
             masks = zoom(masks, ratio, order=0).astype(np.int32)
             iscell_pad = masks > 0
-            dt_pad = zoom(dt_pad, ratio, order=1)
-            dP_pad = zoom(dP_pad, np.concatenate([[1], ratio]), order=1)
 
             if verbose and affinity_seg:
                 omnipose_logger.info('affinity_seg not compatible with rescaling, disabling')
@@ -465,6 +458,50 @@ def _find_boundaries_inner(masks, dim, device=None):
     return ((hi != lo) & (x != 0))[0, 0].cpu().numpy()
 
 
+def _hysteresis(dist, low, high):
+    """skimage.filters.apply_hysteresis_threshold on a torch device: pixels above low that connect to a pixel above
+    high through face neighbors. Grows four steps between checks, because every check waits for the device."""
+    lo, out = dist > low, dist > high
+    while True:
+        old = out
+        for _ in range(4):
+            for ax in range(dist.ndim):
+                n = dist.shape[ax] - 1
+                new = out.clone()
+                new.narrow(ax, 1, n).logical_or_(out.narrow(ax, 0, n) & lo.narrow(ax, 1, n))
+                new.narrow(ax, 0, n).logical_or_(out.narrow(ax, 1, n) & lo.narrow(ax, 0, n))
+                out = new
+        if torch.equal(old, out):
+            return out
+
+
+def _label_sparse(mask, connectivity):
+    """skimage.measure.label(mask, connectivity=connectivity) for a mask with few pixels: same labels, from a graph of
+    the pixels alone."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    px = np.flatnonzero(mask)
+    labels = np.zeros(mask.shape, np.int32)
+    if not len(px):
+        return labels
+    padded = tuple(s + 2 for s in mask.shape)
+    q = np.ravel_multi_index([c + 1 for c in np.unravel_index(px, mask.shape)], padded)
+    node = np.full(np.prod(padded), -1, np.int32)
+    node[q] = np.arange(len(q))
+    steps = np.array([s for s in np.ndindex((3,) * mask.ndim)]) - 1
+    steps = steps[len(steps) // 2 + 1:]                                           # one of each opposite pair
+    steps = steps[np.abs(steps).sum(1) <= connectivity]
+    a, b = [], []
+    for s in steps @ (np.cumprod((1,) + padded[:0:-1])[::-1]):
+        nb = node[q + s]
+        i = np.flatnonzero(nb >= 0)
+        a.append(i); b.append(nb[i])
+    a, b = np.concatenate(a), np.concatenate(b)
+    graph = coo_matrix((np.ones(len(a), bool), (a, b)), shape=(len(px),) * 2)
+    labels.ravel()[px] = connected_components(graph, directed=False)[1] + 1       # numbered by first pixel
+    return labels
+
+
 def get_masks(p, bd, dist, mask, inds, nclasses=2, cluster=False,
               diam_threshold=12., eps=None, min_samples=5, verbose=False, connectivity=None):
     """Omnipose mask recontruction algorithm."""
@@ -485,15 +522,16 @@ def get_masks(p, bd, dist, mask, inds, nclasses=2, cluster=False,
         if verbose and not cluster:
             omnipose_logger.info('Turning on subpixel clustering for label continuity.')
 
-    cell_px = tuple(inds)
-    coords = np.nonzero(mask)
-    newinds = p[(Ellipsis,) + cell_px].T
-    mask = np.zeros(p.shape[1:], np.uint32)
+    shape = p.shape[1:]
+    px = np.flatnonzero(mask) if inds is None else np.ravel_multi_index(tuple(inds), shape)
+    newinds = [np.ravel(c)[px] for c in p]                       # final position of every foreground pixel
+    mask = np.zeros(shape, np.uint32)
 
     if verbose:
         omnipose_logger.info('cluster: {}'.format(cluster))
 
     if cluster:
+        newinds = np.stack(newinds, axis=1)
         if verbose:
             startTime = time.time()
             omnipose_logger.info('Doing DBSCAN clustering with eps={}, min_samples={}'.format(eps, min_samples))
@@ -525,25 +563,19 @@ def get_masks(p, bd, dist, mask, inds, nclasses=2, cluster=False,
                     omnipose_logger.info(f'\tmin and max distance to nearest cluster: {np.min(distances):.2f},{np.max(distances):.2f}')
                     omnipose_logger.info('\tSnapped {} of {} outliers to nearest cluster'.format(np.sum(np.array(l) != -1), len(o_inds)))
 
-        mask[cell_px] = labels + 1
+        mask.ravel()[px] = labels + 1
 
     else:
-        newinds = np.rint(newinds.T).astype(int)
-        new_px = tuple(newinds)
-        skelmask = np.zeros_like(dist, dtype=bool)
-        skelmask[new_px] = 1
+        new_px = np.zeros(len(px), np.int64)
+        for c, n in zip(newinds, shape):
+            new_px = new_px * n + np.rint(c).astype(np.int64)
+        skelmask = np.zeros(shape, dtype=bool)
+        skelmask.ravel()[new_px] = True
 
-        border_px = np.zeros(skelmask.shape, dtype=bool)
-        # = binary_dilation(zeros, border_value=1, iterations=5): every pixel within 5 of an image edge
-        border_mask = _edge_frame(skelmask.shape, 5)
-
-        border_px[border_mask] = skelmask[border_mask]
         if verbose:
             omnipose_logger.info('nclasses: {}, mask.ndim: {}'.format(nclasses, mask.ndim))
         if nclasses == mask.ndim + 2:
-            border_px[bd > -1] = 0
-
-        skelmask[border_mask] = border_px[border_mask]
+            skelmask[_edge_frame(shape, 5) & (bd > -1)] = False   # boundary pixels within 5 of an image edge
 
         # Default: full connectivity in every dimension (a diagonal skeleton is only 8-connected in 2D).
         # Face connectivity (1) in 3D helps only on perfect fields of cells pressed flat together
@@ -553,8 +585,9 @@ def get_masks(p, bd, dist, mask, inds, nclasses=2, cluster=False,
         if connectivity is None:
             connectivity = skelmask.ndim
         cnct = int(np.clip(connectivity, 1, skelmask.ndim))
-        labels = measure.label(skelmask, connectivity=cnct)
-        mask[cell_px] = labels[new_px]
+        few = np.count_nonzero(skelmask) < 0.02 * skelmask.size
+        labels = _label_sparse(skelmask, cnct) if few else measure.label(skelmask, connectivity=cnct)
+        mask.ravel()[px] = labels.ravel()[new_px]
 
     if verbose:
         omnipose_logger.info('Done finding masks.')
