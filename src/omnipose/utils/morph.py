@@ -14,7 +14,7 @@ def fill_holes_and_remove_small_masks(masks, min_size=None, max_size=None, hole_
     contains its nearest foreground voxel, so the result equals one transform over the whole image at a
     fraction of the cost (5x faster on a 15-million-voxel volume with about 7,000 holes).
     """
-    from scipy.ndimage import find_objects, distance_transform_edt
+    from scipy.ndimage import distance_transform_edt
 
     if min_size is None:
         min_size = 3 ** dim
@@ -57,10 +57,10 @@ def fill_holes_and_remove_small_masks(masks, min_size=None, max_size=None, hole_
         return out
     # Size limit: hole_size percent of the smallest bordering mask. A hole's face neighbors are all foreground,
     # and a hole never touches the border, so a flat offset by one stride stays on the same image line.
-    size = np.bincount(bg.ravel(), minlength=n + 1)
-    area = np.bincount(out.ravel())
     p = np.flatnonzero(hole[bg.ravel()])
     hid = bg.ravel()[p]
+    size = np.bincount(hid, minlength=n + 1)
+    area = np.concatenate(([0], counts[keep]))
     smallest = np.full(n + 1, np.iinfo(np.int64).max, np.int64)
     for stride in np.array(out.strides) // out.itemsize:
         for q in (p - stride, p + stride):
@@ -71,19 +71,21 @@ def fill_holes_and_remove_small_masks(masks, min_size=None, max_size=None, hole_
     if not hole.any():
         return out
     multi = np.flatnonzero(hole & (size > 1))
-    p = p[hole[hid] & (size[hid] == 1)]
-    if len(p):
+    one = p[hole[hid] & (size[hid] == 1)]
+    if len(one):
         # A one-voxel hole has only foreground face neighbors, all at distance 1; take the one the Euclidean
         # feature transform picks on that tie (the -1 neighbor along the last axis).
-        out.ravel()[p] = out.ravel()[p - 1]
+        out.ravel()[one] = out.ravel()[one - 1]
     if len(multi) > out.size // 1000:  # very many holes: one transform beats one per hole
         _, idx = distance_transform_edt(~fg, return_indices=True)
         h = np.isin(bg, multi)
         out[h] = out[tuple(ix[h] for ix in idx)]
     elif len(multi):
-        slices = find_objects(bg)
+        order = np.argsort(hid, kind="stable")
+        ends = np.cumsum(size)
         for i in multi:
-            sl = tuple(slice(s.start - 1, s.stop + 1) for s in slices[i - 1])  # holes never touch the border
+            ix = np.unravel_index(p[order[ends[i] - size[i]:ends[i]]], out.shape)     # the voxels of hole i
+            sl = tuple(slice(x.min() - 1, x.max() + 2) for x in ix)                   # holes never touch the border
             sub = out[sl]
             _, idx = distance_transform_edt(~fg[sl], return_indices=True)
             h = bg[sl] == i

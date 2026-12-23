@@ -605,4 +605,20 @@ def div_rescale(dP, mask, p=1):
     return dP
 
 
+def div_rescale_torch(dP, mask):
+    """div_rescale(dP, mask) for torch tensors on any device: dP (D, *spatial), mask (*spatial)."""
+    dP = dP * mask
+    mag = dP.square().sum(dim=0).sqrt()
+    dP = dP / torch.where(mag > 0, mag, 1.0)
+    div = divergence(dP[None])[0]
+    # the percentiles of normalize99 (0.01 and 99.99, linear interpolation), from the few values at either end
+    v = div.flatten()
+    pos = 1e-4 * (v.numel() - 1)
+    k = int(pos)
+    frac = pos - k
+    ends = [torch.topk(s * v, min(k + 2, v.numel())).values for s in (-1, 1)]
+    lo, hi = (s * (e[k] + (e[min(k + 1, len(e) - 1)] - e[k]) * frac) for s, e in zip((-1, 1), ends))
+    return dP * ((div - lo) / torch.where(hi > lo, hi - lo, torch.inf)).clamp_(0, 1)
+
+
 divergence_torch = divergence  # backward-compat alias

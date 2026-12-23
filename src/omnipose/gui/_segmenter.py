@@ -465,7 +465,7 @@ class Segmenter:
             "verbose": _get_bool("verbose", False),
             "tile": _get_bool("tile", False),
             "niter": _get_optional_int("niter"),
-            "min_depth": max(0.0, _get_float("min_depth", 1.25)),
+            "min_depth": max(0.0, _get_float("min_depth", 2.0)),
             "augment": _get_bool("augment", False),
         }
         return parsed, merged
