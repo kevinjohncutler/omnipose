@@ -202,63 +202,6 @@ def affinity_to_boundary(masks,affinity_graph,coords, dim=None):
         return bd_matrix
     
 
-def join_floating_cuts(foreground, affinity_graph, labels, coords, steps):
-    """Find boundary pieces that float inside one cell, and give their pixels that cell's label.
-
-    Where a cell touches another cell, or itself, the contact starts at the outline of the cell, so a real
-    boundary always reaches the background (or the image edge) directly or through other boundaries. A piece
-    of boundary that reaches neither is a mistake: in the middle of a wide cell the predicted flow is weak,
-    and a small patch of it can point the wrong way. The cell is already connected around such a piece, so
-    joining its pixels again cannot merge cells. As a safeguard, a piece that touches more than one label
-    is left alone (one object fully enclosed by another).
-
-    Parameters
-    ----------
-    foreground: ND array, bool
-        cell pixels, with at least one pixel of background on every side of the array
-    affinity_graph: 2D array, bool
-        links of every foreground pixel, <3^D> by <number of foreground pixels>
-    labels: ND array, int
-        label of every pixel, changed in place
-    coords: 2D array, int
-        coordinates of the foreground pixels, <D> by <number of foreground pixels>
-    steps: 2D array, int
-        the 3^D neighbor steps, in the order of ``affinity_graph``
-
-    Returns
-    -------
-    1D array, int: columns of ``affinity_graph`` whose links to all neighbors should be restored
-    """
-    coords = np.asarray(coords)
-    others = np.any(steps, axis=1)                                         # every neighbor, not the pixel itself
-    cut = np.nonzero(np.sum(affinity_graph[others], axis=0) < others.sum())[0]    # at least one missing link
-    pieces = np.zeros(foreground.shape, bool)
-    pieces[tuple(coords[:, cut])] = True
-    # both ends of a missing link are in `cut`, so all missing links of a pixel stay within its piece
-    pieces, n = scipy.ndimage.label(pieces, np.ones((3,) * foreground.ndim))
-    piece = pieces[tuple(coords[:, cut])]
-
-    grounded = np.zeros(n + 1, bool)
-    moves = np.asarray(steps)[others]
-    for s in moves:
-        grounded[piece[~foreground[tuple(coords[:, cut] + s[:, None])]]] = True
-    floats = ~grounded[piece]
-    cut, piece = cut[floats], piece[floats]
-    if not len(cut):
-        return cut
-
-    low, high = np.full(n + 1, np.iinfo(np.int64).max), np.zeros(n + 1, np.int64)
-    for s in moves:
-        q = tuple(coords[:, cut] + s[:, None])
-        around = (pieces[q] == 0) & (labels[q] > 0)      # intact cell next to the piece
-        np.minimum.at(low, piece[around], labels[q][around])
-        np.maximum.at(high, piece[around], labels[q][around])
-    one = (low == high)[piece]
-    cut, piece = cut[one], piece[one]
-    labels[tuple(coords[:, cut])] = low[piece]
-    return cut
-
-
 def spatial_affinity(affinity_graph, coords, shape):
     """
     Convert affinity graph in (S,N) format to (S,*DIMS) format. 

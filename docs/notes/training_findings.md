@@ -126,18 +126,6 @@ That scale is no longer trained (`fix_input_scale` in `networks/network.py`). Sa
 clear cost: on phase contrast (3 seeds, 4000 epochs) JI at 0.8 was 0.852 with the fix and 0.859 without (p = 0.82), and the
 median image did not change.
 
-## False lines inside wide cells
-
-The affinity reconstruction (`affinity_seg=True`) compares only the directions of the flow. Down the middle of a wide cell the
-flow is weak, and a small patch pointing the wrong way was enough to draw a boundary there. A real contact always reaches the
-outline of the cell, so `join_floating_cuts` joins every boundary piece that floats inside one cell. The masks do not change,
-because the cell is already connected around the piece. On 445 filament images, false pixels along the centerline fell from
-433 to 124 (sum of 3 models), and from 2005 to 117 in models that stopped at the full learning rate. Those older models also
-lost 0.2% of the true self-contact boundary; the graph-route models above lost none.
-
-Thresholds on the predicted distance or on the strength of the flow reversal removed more false lines, but also merged
-some cells that touch, so we did not use them.
-
 ## Traps in comparing models
 
 1. **Test images that are also training images.** In one fluorescence split, 58 of 75 test images were byte-identical to training images.
