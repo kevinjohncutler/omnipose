@@ -1,3 +1,4 @@
+"""The ``omnipose`` command: train a model or segment a folder of images."""
 from __future__ import annotations
 
 import random
@@ -23,7 +24,7 @@ def confirm_prompt(question: str) -> bool:
 
 
 def parse_gpus(value):
-    """--gpus: None, a count ("2"), or comma-separated device ids ("0,1")."""
+    """Parse the ``--gpus`` value: None, a count (``"2"``), or comma-separated device ids (``"0,1"``)."""
     if value is None or str(value).strip() == "":
         return None
     value = str(value).strip()
@@ -163,6 +164,8 @@ def _run_evaluation(args) -> None:
             transparency=args.transparency,
             model_loaded=True,
         )
+        if len(flows) == 1:     # eval returns one entry per image, the savers below take a single image
+            masks, flows = masks[0], flows[0]
 
         if args.exclude_on_edges:
             masks = utils.clean_boundary(
@@ -275,6 +278,7 @@ def _run_training(args) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    """Run the ``omnipose`` command line: train a model or segment a folder of images."""
     args = get_arg_parser().parse_args(argv)
     if args.seed is not None:
         random.seed(args.seed)
