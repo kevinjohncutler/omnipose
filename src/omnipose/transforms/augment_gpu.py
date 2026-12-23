@@ -578,12 +578,12 @@ def _crop_diameter(lbl):
 @functools.cache
 def _simplex_batched():
     """ocdkit.noise.simplex_noise_batched, imported on first use: only gpu_augment needs it, and it needs an ocdkit
-    newer than 0.0.9."""
+    0.0.10 or newer."""
     try:
         from ocdkit.noise import simplex_noise_batched
     except ImportError as exc:
         raise ImportError("gpu_augment needs ocdkit with ocdkit.noise (OpenSimplex on the GPU); "
-                          "update ocdkit (newer than 0.0.9)") from exc
+                          "update ocdkit to 0.0.10 or newer") from exc
     return simplex_noise_batched
 
 

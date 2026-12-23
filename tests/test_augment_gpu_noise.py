@@ -4,9 +4,9 @@ import numpy as np
 import pytest
 import torch
 
-from gpu_device import DEV, needs_gpu, needs_noise
+from gpu_device import DEV, needs_gpu
 
-pytestmark = [needs_gpu, needs_noise]
+pytestmark = needs_gpu
 
 from opensimplex import OpenSimplex  # noqa: E402
 
