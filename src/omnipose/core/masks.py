@@ -9,6 +9,7 @@ from .affinity import (
     affinity_to_masks,
     affinity_to_masks_torch,
     get_neighbors_torch,
+    given_affinity_to_grid,
 )
 from .diam import diameters, dist_to_diam
 from .fields import div_rescale, div_rescale_torch
@@ -26,6 +27,11 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                   dim=2, eps=None, flow_factor=1, debug=False, override=False, suppress=None, despur=False,
                   connectivity=None, min_depth=1.5):
     """Compute masks using dynamics from dP, dist, and boundary outputs.
+
+    affinity_graph: array or tensor (optional)
+        links between neighboring pixels, used with affinity_seg instead of computing them from the flow. Either one
+        column per foreground pixel, (3^dim, number of pixels), in the order of coords if given and else of
+        np.nonzero(iscell), or one map per neighbor step, (3^dim, *image shape).
 
     connectivity: int, 1 to dim (optional)
         which converged pixels count as touching when they are grouped into masks, as in
@@ -131,12 +137,13 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
             steps, inds, idx, fact, sign = utils.kernel_setup(dim)
             supporting_inds = utils.get_supporting_inds(steps)
 
-            if affinity_graph is None:
+            given_graph = affinity_graph is not None
+            if not given_graph:
                 if verbose:
                     omnipose_logger.info('computing affinity graph (torch-native)')
                 # _get_affinity_torch is batched: (B, D, *spatial) -> (S, B, *DIMS).
                 # The inference path is single-image, so add a B=1 axis here; the
-                # batch dim is stripped again by the .squeeze() below.
+                # batch axis is dropped again below.
                 affinity_graph = _get_affinity_torch(initial[None], p_torch[None], dP_scaled[None],
                                                      dist_pad_t[None], mask_pad.float()[None],
                                                      steps, fact, inds,
@@ -150,17 +157,16 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                     file=_s.stderr, flush=True,
                 )
 
-            # Keep affinity on GPU as long as possible.
-            # affinity_graph may be a GPU tensor (freshly computed above) or a numpy array
-            # (pre-computed and passed in). Normalise to GPU tensor.
-            if not isinstance(affinity_graph, torch.Tensor):
-                affinity_graph_gpu = torch.as_tensor(affinity_graph, device=_device)
-            else:
-                affinity_graph_gpu = affinity_graph.squeeze()
-
             # iscell_pad, coords, shape — small arrays, always needed
             iscell_pad = mask_pad.cpu().numpy().astype(bool)
             shape = iscell_pad.shape
+
+            # Keep the affinity graph on the GPU as long as possible, always as (nsteps, *shape).
+            if given_graph:
+                affinity_graph_gpu = torch.as_tensor(
+                    given_affinity_to_grid(affinity_graph, iscell_pad, steps, coords=coords, pad=pad), device=_device)
+            else:
+                affinity_graph_gpu = affinity_graph[:, 0]       # one image: drop the batch axis
 
             despur = dim == 2 and despur
             if verbose and not despur:
@@ -177,8 +183,7 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
             # components stay on the GPU, and the augmented affinity output is assembled there too:
             # integer-exact, the same labels as the CPU path (3D volume 64x224x224: 0.35 s of CPU work
             # becomes ~0.1 s).
-            _graph_gpu = (cluster and not despur and torch.device(_device).type == 'cuda'
-                          and affinity_graph_gpu.shape[1:] == shape)
+            _graph_gpu = cluster and not despur and torch.device(_device).type == 'cuda'
             if _graph_gpu:
                 coords_t = torch.nonzero(mask_pad > 0).T            # row-major, the order of np.nonzero
                 neighbors_t = get_neighbors_torch(coords_t, steps, shape, pad=pad)
@@ -220,24 +225,14 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                 else:
                     labels, bounds, _ = boundary_to_masks(bounds, iscell_pad)
             else:
-                # Fast path: boundary on GPU when affinity is full-grid (nsteps, *spatial).
-                # Falls back to CPU when affinity is sparse (nsteps, npix) from a pre-computed input.
-                _affinity_is_grid = affinity_graph_gpu.shape[1:] == iscell_pad.shape
-                if _affinity_is_grid:
-                    bounds_gpu = affinity_to_boundary_gpu(affinity_graph_gpu,
-                                                          torch.from_numpy(iscell_pad).to(_device))
-                    bounds = bounds_gpu.cpu().numpy()
-                else:
-                    _ag_sparse = affinity_graph_gpu.cpu().numpy()[(Ellipsis,) + tuple(coords)]
-                    bounds = affinity_to_boundary(iscell_pad, _ag_sparse, tuple(coords))
+                # Boundary on the GPU
+                bounds = affinity_to_boundary_gpu(affinity_graph_gpu,
+                                                  torch.from_numpy(iscell_pad).to(_device)).cpu().numpy()
                 if verbose:
                     omnipose_logger.info('doing affinity seg without cluster.')
                 labels, bounds, _ = boundary_to_masks(bounds, iscell_pad)
                 # Download sparse affinity for augmented_affinity output (deferred until after boundary)
-                if _affinity_is_grid:
-                    affinity_graph = affinity_graph_gpu.cpu().numpy()[(Ellipsis,) + tuple(coords)]
-                else:
-                    affinity_graph = affinity_graph_gpu.cpu().numpy()
+                affinity_graph = affinity_graph_gpu.cpu().numpy()[(Ellipsis,) + tuple(coords)]
 
             # Set remaining variables for post-processing
             p = p_torch.cpu().numpy()
