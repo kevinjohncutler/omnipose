@@ -441,6 +441,28 @@ def test_train_net_lr_schedule_large_epochs(monkeypatch):
             timing=False,
         )
 
+@pytest.mark.parametrize("n", [251, 300, 500, 4000])
+def test_long_run_learning_rate_is_unchanged(n):
+    """Over 250 epochs: warmup, peak, and a halving every 10 epochs, value for value as it always was."""
+    old = np.append(np.linspace(0, 0.2, 10), 0.2 * np.ones(n - 100))
+    for _ in range(10):
+        old = np.append(old, old[-1] / 2 * np.ones(10))
+    np.testing.assert_array_equal(train_mod._learning_rates(0.2, n), old)
+
+
+@pytest.mark.parametrize("n", [1, 2, 10, 11, 12, 20, 50, 100, 240, 250])
+def test_short_run_learning_rate_falls_before_the_end(n):
+    """A short run must not stop at the full rate: the network it leaves then depends on its last few steps."""
+    lr = train_mod._learning_rates(0.2, n)[:n]
+    assert len(lr) == n and lr.max() <= 0.2
+    np.testing.assert_array_equal(lr[:10], np.linspace(0, 0.2, 10)[:n])     # the warmup is untouched
+    if n > 10:
+        assert lr[-1] < 0.2 and (np.diff(lr[9:]) <= 0).all()
+    if n >= 50:
+        assert (lr == 0.2).sum() >= n // 3 and np.isclose(lr[-1], 0.2 / 2 ** 10)
+    np.testing.assert_array_equal(train_mod._learning_rates(0.2, n, SGD=False), np.full(n, 0.2))
+
+
 def test_train_net_lr_list(monkeypatch):
     model = make_model()
     _patch_manual_train_helpers(monkeypatch)

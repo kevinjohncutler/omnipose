@@ -130,6 +130,10 @@ median image did not change.
 5. **Stale weights in evaluation.** Replaying a CUDA graph does not update PyTorch's tensor version counters. A cache keyed on
    them must be cleared when training resumes, or validation scores old weights.
 6. **Speed measured once, on an idle machine.** Watch seconds per batch and GPU use in the first minutes of every run.
+7. **Do not compare models that stopped at the full learning rate.** Runs of 250 epochs or fewer used to end there. With the
+   same settings, false boundary pixels then ranged from 445 to 1828 over 3 seeds, wider than any difference we were testing.
+   Fifty more epochs with a falling rate gave 589 to 703. Fifty more at the full rate gave 574 to 1842. Short runs now halve
+   the rate 10 times over their last 40%. Longer runs are unchanged.
 
 ## Not settled
 
