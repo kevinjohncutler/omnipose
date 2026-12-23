@@ -579,6 +579,13 @@ class EquivariantUnetND(nn.Module):
         # 8x looser exactly during the spikes (one seed: 114 spikes, peak loss 3.9).
         self.lr_scale = 1.0 / G if (lr_compensation and G > 1) else 1.0
 
+    def untied_parameters(self):
+        """The trained parameters no orientation copies share: their gradients are not sums of G terms, so lr_scale
+        does not apply. With it, the output bias, which sets the background distance, trained G times too slowly, and
+        2 of 9 small 3D runs never left the starting plateau."""
+        norms = [m for m in self.modules() if isinstance(m, EqBatchNorm) and m.G == 1]
+        return [p for p in (self.output.bs, *(q for m in norms for q in (m.weight, m.bias))) if p.requires_grad]
+
     def train(self, mode=True):
         if mode:
             self.gb.generation += 1      # invalidates every inference cache (see _GroupBuffers.generation)

@@ -952,13 +952,29 @@ def _ddp_param_drift(self):
 
 
 
+def _param_groups(net):
+    """The optimizer's parameters. A network whose lr_scale slows its tied weights keeps the others at the full rate."""
+    net = _bare_net(net)
+    scale = float(getattr(net, 'lr_scale', 1.0))
+    untied = net.untied_parameters() if scale != 1.0 else []
+    if not untied:
+        return [dict(params=list(net.parameters()), lr_mult=1.0)]
+    ids = {id(p) for p in untied}
+    return [dict(params=[p for p in net.parameters() if id(p) not in ids], lr_mult=1.0),
+            dict(params=untied, lr_mult=1.0 / scale)]
+
+
 def _set_optimizer(self, learning_rate, momentum, weight_decay, SGD=False, fused=False):
+    groups = _param_groups(self.net)
+    for group in groups:
+        group['lr'] = float(learning_rate) * group['lr_mult']
     if SGD and fused:
         # fused SGD with the learning rate as a GPU tensor: the update can then run inside a CUDA graph
         # (the schedule writes the tensor in place, see _set_learning_rate), and it can skip a step on the
         # GPU when a flag tensor says the gradients are not finite (_graph_update)
-        lr = torch.tensor(float(learning_rate), device=self.device, dtype=torch.float32)
-        self.optimizer = torch.optim.SGD(self.net.parameters(), lr=lr, momentum=momentum,
+        for group in groups:
+            group['lr'] = torch.tensor(group['lr'], device=self.device, dtype=torch.float32)
+        self.optimizer = torch.optim.SGD(groups, lr=groups[0]['lr'], momentum=momentum,
                                          weight_decay=weight_decay, fused=True)
         if momentum:
             # zero momentum buffers up front: fused SGD's first step (no buffers yet) allocates them uninitialized
@@ -970,11 +986,11 @@ def _set_optimizer(self, learning_rate, momentum, weight_decay, SGD=False, fused
                     self.optimizer.state[p]['momentum_buffer'] = torch.zeros_like(
                         p, memory_format=torch.preserve_format)
     elif SGD:
-        self.optimizer = torch.optim.SGD(self.net.parameters(), lr=learning_rate,
+        self.optimizer = torch.optim.SGD(groups, lr=learning_rate,
                                     momentum=momentum, weight_decay=weight_decay)
     else:
         import torch_optimizer as optim # for RADAM optimizer
-        self.optimizer = optim.RAdam(self.net.parameters(), lr=learning_rate, betas=(0.99, 0.999), #changed to .95
+        self.optimizer = optim.RAdam(groups, lr=learning_rate, betas=(0.99, 0.999), #changed to .95
                                     eps=1e-08, weight_decay=weight_decay)
         core_logger.info('>>> Using RAdam optimizer')
         self.optimizer.current_lr = learning_rate
@@ -982,10 +998,11 @@ def _set_optimizer(self, learning_rate, momentum, weight_decay, SGD=False, fused
 
 def _set_learning_rate(self, lr):
     for param_group in self.optimizer.param_groups:
+        value = lr * param_group.get('lr_mult', 1.0)
         if isinstance(param_group['lr'], torch.Tensor):
-            param_group['lr'].fill_(float(lr))     # in place: a captured update reads this tensor
+            param_group['lr'].fill_(float(value))  # in place: a captured update reads this tensor
         else:
-            param_group['lr'] = lr
+            param_group['lr'] = value
 
 
 def _symmetrize_kernels(self):
