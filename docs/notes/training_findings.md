@@ -141,6 +141,21 @@ Trained on realistic images of cells with varied widths (2400 epochs, 1 seed eac
   and the equivariant network from 22%, 83%, and 97% to 65%, 94%, and 99%. The new set changed both the look and the widths, so
   this does not separate the two causes.
 
+**Blur is why thin cells are missed.** We drew the same held-out cells, with the same noise and background, under different blur
+and ran the equivariant network of the last table on them (1 seed, 1050 cells per width):
+
+| Blur | 6 voxels | 8 voxels | 10 voxels |
+|---|---|---|---|
+| As measured: 10 to 11 voxels in depth, 3 to 5 sideways (full width at half maximum) | 65% | 94% | 99% |
+| Depth only (10.8 voxels) | 48% | 93% | 100% |
+| Sideways only (3.9 voxels) | 63% | 95% | 99% |
+| Almost none (1.4 voxels) | 97% | 99% | 100% |
+
+- The network never saw sharp images in training. After 2400 more steps on sharp thin cells it found every cell at every width.
+- 2400 more steps on the 32 thinnest training volumes, with the measured blur, did not help: 62% at 6 voxels.
+- Noise is not the reason. The contrast to noise is about the same at all three widths.
+- So sharper images, above all in depth, help thin cells more than longer or more targeted training.
+
 ## Losses
 
 - **Check a term's gradient, not its logged value.** The hard affinity and boundary-affinity terms had exactly zero
