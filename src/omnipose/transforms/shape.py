@@ -159,6 +159,7 @@ def reshape_train_test(train_data, train_labels, test_data, test_labels, channel
         transforms_logger.critical(error_message)
         raise ValueError(error_message)
 
+    shapes = [np.shape(x) for x in train_data]  # as given, for the message below
     if not (test_data is not None and test_labels is not None and len(test_data) > 0 and len(test_data) == len(test_labels)):
         test_data = None
 
@@ -180,8 +181,16 @@ def reshape_train_test(train_data, train_labels, test_data, test_labels, channel
     if not run_test:
         test_data, test_labels = None, None
 
-    if not np.all([dta.shape[-dim:] == lbl.shape[-dim:] for dta, lbl in zip(train_data, train_labels)]):
-        error_message = "training data and labels are not the same shape, must be something wrong with preprocessing assumptions"
+    bad = [i for i, (dta, lbl) in enumerate(zip(train_data, train_labels)) if dta.shape[-dim:] != lbl.shape[-dim:]]
+    if bad:
+        i = bad[0]
+        shape, lbl_shape = shapes[i], train_labels[i].shape
+        error_message = (f"training images and labels are not the same shape: image {i} has shape {shape} and its labels "
+                         f"have shape {lbl_shape}.")
+        if len(shape) == dim + 1 and shape[:dim] == lbl_shape[-dim:]:
+            error_message += (f" Its channels come last: to train on all of them, use channel_axis=-1 and nchan={shape[-1]} "
+                              f"(command line: --nchan {shape[-1]} --channel_axis -1). "
+                              "To train on one channel, convert the images to grayscale.")
         transforms_logger.critical(error_message)
         raise ValueError(error_message)
 
