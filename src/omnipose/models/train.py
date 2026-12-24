@@ -3,6 +3,7 @@ import re
 
 from .imports import *
 from . import run_metadata
+from ocdkit.array.convert import native_byte_order
 
 
 def _dp_device_ids(device, n_gpu):
@@ -271,8 +272,11 @@ def train(self, train_data, train_labels, train_links=None,
 
     # Shallow-copy caller's lists so normalization and format_labels never mutate them.
     # Elements (numpy arrays) are replaced, not modified in-place, so a list copy suffices.
+    # Labels straight from tifffile can carry the byte order of an ImageJ file, which the label formatting refuses.
     train_data = list(train_data)
-    train_labels = list(train_labels)
+    train_labels = [native_byte_order(lbl) if isinstance(lbl, np.ndarray) else lbl for lbl in train_labels]
+    if test_labels is not None:
+        test_labels = [native_byte_order(lbl) if isinstance(lbl, np.ndarray) else lbl for lbl in test_labels]
     if train_links is None:
         train_links = [None] * len(train_data)
 

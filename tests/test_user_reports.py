@@ -222,3 +222,22 @@ def test_cli_stack_color_and_blank_images_61_75(tmp_path):
     runner.main(["--dir", str(d), "--img_filter", "color", "--pretrained_model", str(model), "--mask_threshold", "1000",
                  "--save_png", "--no_npy"])
     assert (d / "color_cp_output.png").is_file()
+
+
+def test_imagej_files_and_their_byte_order_16(tmp_path):
+    """ImageJ, Fiji, and QuPath write big-endian TIFF files, and tifffile returns their labels with an explicit byte order."""
+    import tifffile
+    from omnipose import core
+    img, lbl = _cells()
+    for sub in ("train", "test"):
+        (tmp_path / sub).mkdir()
+        tifffile.imwrite(tmp_path / sub / "A.tif", img.astype(np.float32), byteorder=">", imagej=True)
+        tifffile.imwrite(tmp_path / sub / "A_masks.tif", lbl.astype(np.uint16), byteorder=">", imagej=True)
+    runner.main(["--train", "--dir", str(tmp_path / "train"), "--test_dir", str(tmp_path / "test"), "--pretrained_model", "None",
+                 "--n_epochs", "1", "--batch_size", "1", "--tyx", "64,64", "--model_name_out", "m", "--no-compile"])
+    history = json.loads((tmp_path / "train" / "m_loss_history.json").read_text())
+    assert np.isfinite(history["test_loss"]).all()
+    explicit = tifffile.imread(tmp_path / "train" / "A_masks.tif")
+    for labels in (explicit, lbl.astype(">u2")):
+        assert np.array_equal(core.labels_to_flows([labels])[0][0] > 0, lbl > 0)
+        _train(_model(), [img], [labels], n_epochs=1)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .imports import *
+from ocdkit.array.convert import native_byte_order
 
 from .affinity import masks_to_affinity, affinity_to_boundary, compute_affinity_gpu, affinity_to_boundary_gpu
 from .fields import _gradient, _iterate, _iterate_grid, _gradient_grid
@@ -195,6 +196,7 @@ def masks_to_flows(masks, affinity_graph=None, dists=None, coords=None, links=No
         - ``mu``: the flow, one component per axis: flows in Y = mu[-2], flows in X = mu[-1], and for 3D
           masks flows in Z = mu[0]
     """
+    masks = native_byte_order(masks)     # labels read from an ImageJ file can carry its byte order
     if links is not None and dists is not None: # pragma: no cover
         core_logger.warning("Your dists are probably wrong...")
         
