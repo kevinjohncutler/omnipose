@@ -354,6 +354,10 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
         converted = []
         for i, raw in enumerate(x_list):
             img = imread(raw) if isinstance(raw, str) else raw
+            picture = img.ndim == 3 and channel_axis is None and img.shape[-1] in (3, 4) and min(img.shape[:2]) > 4
+            if self.dim == 3 and (sum(n > 1 for n in img.shape) < 3 or picture):
+                raise ValueError(f'This is a 3D model and needs a volume, but the image has the shape {tuple(img.shape)}. '
+                                 'For 2D images, use a 2D model such as bact_phase_omni or cyto2_omni.')
             img = transforms.convert_image(img, _channels_for(i),
                                            channel_axis=channel_axis, z_axis=z_axis,
                                            do_3D=False, normalize=False, invert=False,
