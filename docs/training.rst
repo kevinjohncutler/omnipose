@@ -29,10 +29,10 @@ The main commands here are:
     should be set to :py:`0` (and is now :py:`0` by default) to disable rescaling. Any nonzero value turns on a deprecated rescaling of each training image by its own measured mean cell diameter (see :doc:`diameter`); the value itself is not used. See :ref:`diameter-and-rescaling`. 
 
 :bash:`--nchan`, :bash:`--nclasses` 
-    define the number of image channels and the number of prediction classes. These should always be specified for **custom** models, as the defaults are ``--nchan 1`` (mono-channel images) and ``--nclasses 2`` (flow and distance field predictions). If you train a model with ``--nclasses 3`` (add the boundary field) or have multichannel images these will be in the model file name. Use these when running the model, too, both in CLI and in :class:`omnipose.models.OmniModel`. 
+    define the number of image channels and the number of prediction classes. The defaults for a new model are ``--nchan 1`` (mono-channel images) and ``--nclasses 2`` (flow and distance field predictions). ``--nclasses 3`` adds the boundary field. You only need them to train from scratch: a saved model knows its own values, both in CLI and in :class:`omnipose.models.OmniModel`. 
 
 :bash:`--all_channels` 
-    tells Omnipose to use all ``nchan`` channels for evaluation. Training always uses every channel, with or without this flag. The relatively complicated :bash:`--chan` and :bash:`--chan2` settings from Cellpose are still available for evaluation (only with :bash:`--nchan 2` and without :bash:`--all_channels`), but training ignores them, and I never use them. I highly recommend preprocessing your training set to have the channels you want to use (and for evaluation, do the same preprocessing in a script/notebook). 
+    tells Omnipose to use all ``nchan`` channels for evaluation. Training always uses every channel, with or without this flag. The relatively complicated :bash:`--chan` and :bash:`--chan2` settings from Cellpose are still available for evaluation (without :bash:`--all_channels`), but training ignores them, and I never use them. I highly recommend preprocessing your training set to have the channels you want to use (and for evaluation, do the same preprocessing in a script/notebook). 
 
 :bash:`--channel_axis` 
     lets you specify where your channels are in your arrays. Conventional ordering is CYX for multichannel 2D images (:bash:`--channel_axis 0`). 
@@ -105,7 +105,11 @@ Each run also writes a log with the settings and every loss term, ``<model name>
 :bash:`--graph_aug`, :bash:`--no-graph_aug`
     transforms the affinity graph of each image instead of its labels and links, which keeps cells that touch themselves intact. On by default in 2D. It is not available in 3D.
 :bash:`--test_dir`
-    folder of test image and label pairs (optional). For now the test set is only loaded and counted in the log. No test loss is computed, so score a held-out set yourself after training.
+    folder of test image and label pairs (optional). Their loss is computed every :bash:`--test_every` epochs (default :py:`10`) and at the end, on the same crops each time and without training on them. It is printed, and saved as ``test_loss`` in the training log and in ``<model>_loss_history.json``, next to the training loss of every epoch. The test loss can be very large during the first epochs, because it uses the running averages of the batch normalization layers, as evaluation does, and these need some steps to settle. A lower loss does not always mean better masks, so also segment the held-out images and compare the masks.
+:bash:`--model_name_out`
+    file name for the trained model, which is saved in ``<dir>/models``. Without it, the name is made from the settings, the folder, and the time. To load the model by name later, add it with :bash:`omnipose --add_model <path>` (see :doc:`models`).
+:bash:`--allow_blank_masks`
+    also trains on images without any cells, and on empty crops of other images. Use it to teach the network what is not a cell. Without it, images without cells are left out with a warning, and a crop without cells is drawn again.
 :bash:`--min_train_masks` 
     minimum number of masks a training image must have to be used (default :py:`1`). The CLI only applies it with :bash:`--logits`; otherwise it passes :py:`0`. 
 :bash:`--no_save` 
@@ -122,7 +126,7 @@ Each run also writes a log with the settings and every loss term, ``<model name>
     the number of spatiotemporal dimensions of the images (default :py:`2`; see :ref:`training-3d`). 
 
 .. note:: 
-    These flags are parsed but have no effect: :bash:`--residual_on`, :bash:`--style_on`, :bash:`--concatenation`, :bash:`--kernel_size`, :bash:`--scale_factor`, :bash:`--dilation`, :bash:`--checkpoint`, :bash:`--dropout`, and :bash:`--allow_blank_masks`. Training also ignores :bash:`--chan`, :bash:`--chan2`, :bash:`--all_channels`, :bash:`--invert`, :bash:`--verbose`, and :bash:`--stitch_threshold`. 
+    These flags are parsed but have no effect: :bash:`--residual_on`, :bash:`--style_on`, :bash:`--concatenation`, :bash:`--kernel_size`, :bash:`--scale_factor`, :bash:`--dilation`, :bash:`--checkpoint`, and :bash:`--dropout`. Training also ignores :bash:`--chan`, :bash:`--chan2`, :bash:`--all_channels`, :bash:`--invert`, :bash:`--verbose`, and :bash:`--stitch_threshold`. 
 
 :header-2:`Training data`
 -------------------------
@@ -211,7 +215,7 @@ You will probably spend 10x more time annotating ground truth images than acquir
 :header-2:`Transfer learning`
 -----------------------------
 
-You can use :bash:`--pretrained_model None` to train from scratch or :bash:`--pretrained_model <model path>` to start from an existing model. Check the path: if it does not exist, Omnipose logs a warning and starts from the Cellpose ``cyto`` model instead of stopping. Once a model is initialized and trained, you **cannot** change its structure. This is defined by :py:`nchan` (the number of channels used for segmentation), :py:`nclasses` (the number of prediction classes), and :py:`dim` (the dimension of the images). **You must use precisely the same** :py:`nchan`\ **,** :py:`nclasses`\ **, and** :py:`dim` **that were used to train the existing model.** See :doc:`models` for a table of the pretrained model parameters. 
+You can use :bash:`--pretrained_model None` to train from scratch or :bash:`--pretrained_model <model path>` to start from an existing model. Once a model is initialized and trained, you **cannot** change its structure. This is defined by :py:`nchan` (the number of channels used for segmentation), :py:`nclasses` (the number of prediction classes), and :py:`dim` (the dimension of the images). They are read from the file, so you do not need to pass them, and different values are ignored with a warning. Images with fewer channels than the model takes get blank ones, so you can fine-tune a two-channel model such as ``bact_phase_omni`` on grayscale images. See :doc:`models` for a table of the pretrained model parameters. 
 
 
 .. _diameter-and-rescaling:
@@ -234,7 +238,7 @@ To train on cytoplasmic images (cytoplasm and nucleus channels) starting with a 
 
 .. code-block:: bash
 
-    omnipose --train --use_gpu --dir <train_path> --pretrained_model cyto --nchan 2 --all_channels
+    omnipose --train --use_gpu --dir <train_path> --pretrained_model cyto
 
 You can train from scratch as well:
 

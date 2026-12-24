@@ -64,7 +64,8 @@ def train(self, train_data, train_labels, train_links=None,
           do_rescale=False, min_train_masks=5, netstr=None, tyx=None, timing=False, do_autocast=None,
           affinity_field=False, sym_kernels=False,
           symmetry_weight=0.0, compile=None, graph_aug=None, graph_clean="complete", graph_interp="vote",
-          cuda_graph=False, gpu_augment=None, gpus=None, channels_last=None, ndtorch=None, **kwargs):
+          cuda_graph=False, gpu_augment=None, gpus=None, channels_last=None, ndtorch=None, test_every=10,
+          allow_blank_masks=None, **kwargs):
 
     """Train the network on images train_data.
 
@@ -86,13 +87,22 @@ def train(self, train_data, train_labels, train_links=None,
             Omnipose handles internal/self-contact boundaries during training.
 
         test_data : list of arrays (2D or 3D), optional
-            images for testing
+            images for testing. The loss on them is computed every ``test_every`` epochs, without training on them,
+            and written to the log and to ``test_loss`` in the loss history.
 
         test_labels : list of arrays (2D or 3D), optional
             See train_labels.
 
         test_links : list, optional
             See train_links.
+
+        test_every : int, default 10
+            epochs between two evaluations of the test loss (the first and the last epoch always get one)
+
+        allow_blank_masks : bool, optional
+            True: also train on crops without cells, and on images without any (background only).
+            False: leave out images without cells, and draw a new crop when one has no cells.
+            None uses the setting of the model, which is False by default.
 
         channels : list of int, optional
             channels to use for training
@@ -295,7 +305,6 @@ def train(self, train_data, train_labels, train_links=None,
             normalize,
             self.dim, self.omni)
 
-        labels_to_flows = core.labels_to_flows
         models_logger.info('No precomputing flows with Omnipose. Computed during training.')
 
         # format_labels for any image without a link file (lazy mode does this in workers)
@@ -305,24 +314,40 @@ def train(self, train_data, train_labels, train_links=None,
 
         nmasks = np.array([label.max() for label in train_labels])
 
+    if allow_blank_masks is None:
+        allow_blank_masks = self.allow_blank_masks
+    if not lazy:
+        train_data = _match_channels(train_data, self.nchan, channels)
+        _warn_binary_labels(train_labels, train_links, self.dim)
     if not lazy and run_test:
-        test_labels = labels_to_flows(test_labels, test_links,
-                                      use_gpu=self.gpu, device=self.device, dim=self.dim)
+        test_data = _match_channels(test_data, self.nchan, channels)
+        test_links = list(test_links) if test_links is not None else []
+        if len(test_links) != len(test_data):
+            test_links = [None] * len(test_data)
+        test_labels = [ncolor.format_labels(lbl) if lnk is None else lbl for lbl, lnk in zip(test_labels, test_links)]
     else:
-        test_labels = None
+        test_data = test_labels = None
 
-    nremove = (nmasks < min_train_masks).sum()
+    if not allow_blank_masks:
+        min_train_masks = max(1, min_train_masks)
+    too_few = nmasks < min_train_masks
+    if allow_blank_masks:
+        too_few &= nmasks > 0                # background only, kept on purpose
+    nremove = too_few.sum()
     if nremove > 0:
-        models_logger.warning(f'{nremove} train images with number of masks less than min_train_masks ({min_train_masks}), removing from train set')
-        ikeep = np.nonzero(nmasks >= min_train_masks)[0]
+        models_logger.warning(f'leaving out {nremove} training images with fewer than {min_train_masks} masks'
+                              + ('' if allow_blank_masks else ' (allow_blank_masks=True, or --allow_blank_masks, keeps '
+                                 'images without cells)'))
+        ikeep = np.nonzero(~too_few)[0]
+        if len(ikeep) == 0:
+            raise ValueError(f'none of the {len(nmasks)} training images has {min_train_masks} or more masks; '
+                             'check that the label files are the ones you expect')
         train_data = [train_data[i] for i in ikeep]
         train_labels = [train_labels[i] for i in ikeep]
         train_links = [train_links[i] for i in ikeep]
         if norm_params is not None:
             norm_params = [norm_params[i] for i in ikeep]
         
-    if channels is None:
-        models_logger.warning('channels is set to None, input must therefore have nchan channels (default is 2)')
     train_kwargs = split_kwargs_for(self._train_net, locals(), exclude={"self", "kwargs"})
     devices = _resolve_gpus(self, gpus)
     if devices == 'external':
@@ -334,6 +359,36 @@ def train(self, train_data, train_labels, train_links=None,
     self.pretrained_model = model_path
     return model_path
 
+
+
+def _match_channels(images, nchan, channels):
+    """Images ``(C, *spatial)`` with the ``nchan`` channels the network takes. Missing channels are blank, as in eval, so a
+    two-channel model can be trained on grayscale images."""
+    out = []
+    for i, img in enumerate(images):
+        c = img.shape[0]
+        if c > nchan and channels is None:
+            raise ValueError(f'training image {i} has {c} channels (shape {img.shape}, channels first) and the network takes '
+                             f'{nchan}. Set nchan={c} for a new model, choose channels, or set channel_axis if this axis '
+                             'does not hold the channels.')
+        if c < nchan:
+            img = np.concatenate((img, np.zeros((nchan - c,) + img.shape[1:], img.dtype)))
+        out.append(img[:nchan])
+    if any(img.shape[0] < nchan for img in images):
+        models_logger.info(f'images with fewer than {nchan} channels: the missing ones are blank')
+    return out
+
+
+def _warn_binary_labels(labels, links, dim):
+    """A foreground mask (every cell has the value 1) trains the network to join all cells. Say so."""
+    from skimage.measure import label as components
+    for i, (lbl, lnk) in enumerate(zip(labels, links)):
+        lbl = np.asarray(lbl)
+        if lnk is None and lbl.max() == 1 and components(lbl > 0, connectivity=dim).max() > 1:
+            models_logger.warning(f'the labels of training image {i} are one object in several pieces. If they are a '
+                                  'foreground mask, give every cell its own number first: Omnipose learns to separate cells '
+                                  'from labels that do.')
+            return
 
 
 def _train_step(self, x, lbl, symmetry_weight=0):
@@ -480,9 +535,13 @@ _COMPILE_AFTER = {('cuda', 2): 5000, ('mps', 2): 1000, ('mps', 3): 1000}
 
 def _use_compile(self, requested, steps):
     """Resolve train(compile=...): None compiles runs of at least _COMPILE_AFTER steps where torch.compile works."""
+    from ..core.fields import _inductor_compiles_for
+    if requested and self.device.type == 'cuda' and not _inductor_compiles_for(self.device):
+        models_logger.warning('torch.compile cannot run on this computer (it needs Triton, a C compiler, the Python headers, '
+                              'and an NVIDIA GPU newer than Pascal): training without it')
+        return False
     if requested is not None:
         return bool(requested)
-    from ..core.fields import _inductor_compiles_for
     return (steps >= _COMPILE_AFTER.get((self.device.type, self.dim), float('inf'))
             and (self.device.type == 'mps' or _inductor_compiles_for(self.device)))
 
@@ -1211,6 +1270,9 @@ def _init_loss_history(self):
         'timestamp': [],
         # Individual raw loss components (before scale_to_tenths)
         'raw_losses': [],
+        # Loss on the test images, one value per evaluation, and the epochs they belong to
+        'test_epoch': [],
+        'test_loss': [],
     }
     self._loss_history_path = None  # Set when save_path is known
     self._last_raw_losses = None  # Populated by _train_step
@@ -1236,6 +1298,52 @@ def _log_loss(self, epoch, batch, train_loss, epoch_loss=None):
         self.loss_history['raw_losses'].append(raw_losses_float)
     else:
         self.loss_history['raw_losses'].append(None)
+
+
+class _TestLoss:
+    """Loss on the test images, computed like the training loss but without training on them.
+
+    The crops and their augmentation come from the training pipeline with a fixed seed, so every call scores the same crops
+    and the values of different epochs can be compared with each other and with the training loss. The network runs in
+    evaluation mode (batch norm uses its running statistics and does not update them), and the random states are put back,
+    so a run with test images trains exactly like one without."""
+
+    MIN_CROPS = 16
+
+    def __init__(self, model, images, labels, links, batch_size, kwargs):
+        self.model, self.batch_size = model, batch_size
+        self.set = data.train.train_set(images, labels, links, **dict(kwargs, allow_blank_masks=True))
+        self.augment = None
+        if kwargs.get('raw_fetch'):
+            from ..transforms.augment_gpu import BatchedAugment
+            self.augment = BatchedAugment(self.set, model.device)
+        n = len(images)
+        self.inds = list(range(n)) * max(1, -(-self.MIN_CROPS // n))
+
+    def __call__(self):
+        model, net = self.model, _bare_net(self.model.net)
+        net = getattr(net, '_orig_mod', net)        # not the compiled network: evaluation mode would compile it again
+        states = np.random.get_state(), torch.random.get_rng_state()
+        training, total = net.training, 0.0
+        np.random.seed(0)
+        torch.random.default_generator.manual_seed(0)       # only the CPU generator, which draws the crops
+        net.eval()
+        try:
+            with torch.no_grad():
+                for k in range(0, len(self.inds), self.batch_size):
+                    inds = self.inds[k:k + self.batch_size]
+                    imgs, masks, links, _ = self.set[inds]
+                    if self.augment is not None:
+                        imgs, masks = self.augment(inds, imgs, masks)
+                    x, lbl = self.set.compute_flows_gpu(imgs, masks, links, model.device)
+                    if getattr(model, 'channels_last', False):
+                        x = _to_channels_last(x)
+                    total += float(core_loss(model, lbl, net(x)[0])[1]) * len(inds)
+        finally:
+            net.train(training)
+            np.random.set_state(states[0])
+            torch.random.set_rng_state(states[1])
+        return total / len(self.inds)
 
 
 class _TrainLog:
@@ -1297,7 +1405,8 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                sym_kernels=False,
                symmetry_weight=0.0, compile=None,
                norm_params=None, channel_axis=None, graph_aug=None, graph_clean="complete", graph_interp="vote",
-               cuda_graph=False, gpu_augment=None, gpus=None, channels_last=None, ndtorch=None):
+               cuda_graph=False, gpu_augment=None, gpus=None, channels_last=None, ndtorch=None, test_every=10,
+               allow_blank_masks=False):
     """ train function uses loss function core_loss in models.py """
 
     # Resolve num_workers: -1 means "auto" (use workers when GPU is available)
@@ -1600,7 +1709,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
               'graph_aug': bool(graph_aug),      # augment the affinity graph instead of labels (core/affinity_warp.py)
               'graph_clean': graph_clean,        # spurs of the warped graph: "complete" | "blocks" | "support" | "none" | "redecide" | "fg" | "graph"
               'graph_interp': graph_interp,      # graph resampling: "vote" | "nearest"
-              'allow_blank_masks': self.allow_blank_masks,
+              'allow_blank_masks': allow_blank_masks,
               'timing': timing,
              }
     if gpu_augment:
@@ -1615,6 +1724,11 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     _lazy = norm_params is not None or (
         len(train_data) > 0 and isinstance(train_data[0], (str, os.PathLike))
     )
+
+    _test_loss = None
+    if test_data is not None and is_main:
+        _test_loss = _TestLoss(self, test_data, test_labels, test_links, batch_size,
+                               dict(kwargs, diam_train=diam_test if do_rescale else None))
 
     _shm_pools = []
     if _lazy:
@@ -1776,6 +1890,13 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
             term_means = {k: float(v) / max(nsum, 1) for k, v in term_sums.items()}
             self._last_raw_losses = term_means
             self._log_loss(epoch, nsum, epoch_avg_loss, epoch_avg_loss)
+            if _test_loss is not None and (epoch % max(1, test_every) == 0 or epoch == self.n_epochs - 1):
+                test_loss = _test_loss()
+                self.loss_history['test_epoch'].append(epoch)
+                self.loss_history['test_loss'].append(test_loss)
+                term_means = dict(term_means, test_loss=test_loss)      # one more value in the epoch's log line
+                core_logger.info(f'Test epoch: {epoch} | <Test Loss>: {test_loss:.6f} | <Epoch Loss>: {epoch_avg_loss:.6f}')
+                toc = time.time()
             if _train_log is not None:
                 _train_log.epoch(epoch, self.n_epochs, float(self.learning_rate[epoch]), epoch_avg_loss,
                                  term_means, time.time() - t_epoch)

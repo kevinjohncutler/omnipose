@@ -815,8 +815,10 @@ def random_rotate_and_resize_batched(X, Y, scale_range=1., gamma_range=(.75, 2.5
         while blank_rows.size:
             if tries > max_redraw:
                 bad = blank_rows.tolist()
-                raise ValueError('Sparse or over-dense image detected. Problematic index is: '
-                                 f'{[keys[i] for i in bad]}. tyx is: {tyx}. rescale_factor is {rescale[bad]}')
+                raise ValueError(f'Sparse or over-dense image detected: {tries} random crops of {tyx} pixels had no cells, or '
+                                 f'nothing but one cell. Training images (counted from 0): {[keys[i] for i in bad]}, '
+                                 f'rescale_factor {rescale[bad]}. Check their labels, use larger crops (tyx), or train on '
+                                 'such crops too with allow_blank_masks=True (--allow_blank_masks).')
             r = blank_rows.size
             host_blank = any(recs[j][0] == 'host' for j in blank_rows)
             M = 2 if host_blank else max(2, min(8, 32 // r))      # host candidates upload a window each

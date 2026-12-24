@@ -77,14 +77,13 @@ def test_train_calls_train_net_and_filters(monkeypatch, caplog):
     model = make_model()
 
     train_data = [np.zeros((1, 8, 8), np.float32)]
-    train_labels = [np.zeros((8, 8), np.int32)]
+    train_labels = [np.eye(8, dtype=np.int32)]
     train_links = [None]
 
     def fake_reshape(train_data, train_labels, test_data, test_labels, channels, channel_axis, normalize, dim, omni):
         return train_data, train_labels, test_data, test_labels, True
 
     monkeypatch.setattr(train_mod.transforms, "reshape_train_test", fake_reshape)
-    monkeypatch.setattr(train_mod.core, "labels_to_flows", lambda *args, **kwargs: [np.zeros((4, 8, 8))])
     monkeypatch.setattr(train_mod.ncolor, "format_labels", lambda x: x)
 
     called = {}
@@ -113,14 +112,15 @@ def test_train_calls_train_net_and_filters(monkeypatch, caplog):
     assert out == "model-path"
     assert called["do_rescale"] is True
     assert called["channels"] is None
-    assert called["train_data"] == train_data
+    assert np.array_equal(called["train_data"], train_data)
+    assert len(called["test_labels"]) == len(called["test_links"]) == 1
 
 
 def test_train_run_test_false_and_remove(monkeypatch):
     model = make_model()
-    train_data = [np.zeros((1, 8, 8), np.float32)]
-    train_labels = [np.zeros((8, 8), np.int32)]
-    train_links = [None]
+    train_data = [np.zeros((1, 8, 8), np.float32)] * 2
+    train_labels = [np.eye(8, dtype=np.int32), np.diag(np.arange(8))]
+    train_links = [None, None]
 
     def fake_reshape(train_data, train_labels, test_data, test_labels, channels, channel_axis, normalize, dim, omni):
         return train_data, train_labels, test_data, test_labels, False
@@ -153,6 +153,7 @@ def test_train_run_test_false_and_remove(monkeypatch):
 
     assert out == "model-path"
     assert called["test_labels"] is None
+    assert len(called["train_data"]) == 1 and called["train_labels"][0].max() == 7      # the image with one mask is left out
 
 
 def test_train_step_symmetry_and_grad_check(monkeypatch):
@@ -293,6 +294,7 @@ def test_train_net_manual_batching(monkeypatch, tmp_path):
     test_links = [None]
 
     _patch_manual_train_helpers(monkeypatch)
+    monkeypatch.setattr(train_mod, "_TestLoss", lambda *_args: lambda: 0.5)
 
     model._train_step = lambda *_args, **_kwargs: torch.tensor(1.0)
 
@@ -325,6 +327,7 @@ def test_train_net_manual_batching(monkeypatch, tmp_path):
 
     assert out is not None
     assert model.net.saved
+    assert model.loss_history["test_loss"] == [0.5]
 
 
 def test_train_net_dataloader_branch(monkeypatch, tmp_path):
@@ -373,6 +376,7 @@ def test_train_net_dataloader_branch(monkeypatch, tmp_path):
                 yield self.collate_fn([self.dataset[batch]])
 
     monkeypatch.setattr(train_mod.data.train, "train_set", DummyDataset)
+    monkeypatch.setattr(train_mod, "_TestLoss", lambda *_args: lambda: 0.5)
     monkeypatch.setattr(torch.utils.data, "DataLoader", DummyLoader)
     monkeypatch.setattr(torch.multiprocessing, "set_start_method", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(train_mod.core.diam, "diameters", lambda *_args, **_kwargs: 10.0)
