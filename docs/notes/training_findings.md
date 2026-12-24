@@ -127,6 +127,20 @@ widths (1050 each), these shares are found at IoU 0.5 (mean of 2 seeds, trained 
   first simulated images have about 8 times too much grain, and models trained on them do worse on the realistic ones. Fit the look of
   simulated images to real ones before training on them.
 
+Trained on realistic images of cells with varied widths (2400 epochs, 1 seed each), and tested on held-out realistic cells (1050 per width):
+
+| Cell width | Found, U-Net | Found, equivariant | Tolerant JI at 0.8, U-Net | Tolerant JI at 0.8, equivariant |
+|---|---|---|---|---|
+| 6 voxels | 34% | 65% | 0.179 | 0.391 |
+| 8 voxels | 83% | 94% | 0.627 | 0.876 |
+| 10 voxels | 97% | 99% | 0.938 | 0.985 |
+
+- **The equivariant network keeps its lead when both train on realistic images.** It is ahead in all 12 test volumes, and the lead
+  is largest for the thinnest cells. It cuts fewer cells apart (7% against 14%) and merges fewer (9% against 16%).
+- **Matching the training images to the test images helps both networks.** The U-Net rose from 10%, 67%, and 90% to 34%, 83%, and 97%,
+  and the equivariant network from 22%, 83%, and 97% to 65%, 94%, and 99%. The new set changed both the look and the widths, so
+  this does not separate the two causes.
+
 ## Losses
 
 - **Check a term's gradient, not its logged value.** The hard affinity and boundary-affinity terms had exactly zero
@@ -195,4 +209,4 @@ pixels between touching cells rose from 715 to 955.
 
 - Whether augmenting the affinity graph (`graph_aug`) helps where cells touch themselves, which is what it was built for. On
   ordinary phase contrast it ties with augmenting labels: JI at 0.8 of 0.859 for both (3 seeds, p = 0.86).
-- Whether the equivariant network's 3D gain holds on real images, and when both networks train on realistic simulated images.
+- Whether the equivariant network's 3D gain holds on real images. On realistic simulated images it does (1 seed).
