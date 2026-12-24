@@ -234,6 +234,29 @@ def test_cli_asks_for_a_model(tmp_path):
     assert [f.name for f in tmp_path.iterdir()] == ["a.tif"]
 
 
+def test_model_download_waits_for_a_busy_server(tmp_path, monkeypatch):
+    """GitHub sometimes answers 429 (too many requests); a missing file must still fail at once."""
+    from urllib.error import HTTPError
+    from omnipose.models import helpers
+    answers, waits = [429, 503, None], []
+
+    def download(url, path, progress=True):
+        code = answers.pop(0)
+        if code:
+            raise HTTPError(url, code, "busy", {"Retry-After": "7"} if code == 429 else {}, None)
+        open(path, "w").close()
+
+    monkeypatch.setattr(helpers.io, "download_url_to_file", download)
+    monkeypatch.setattr(helpers.time, "sleep", waits.append)
+    helpers._download("https://example.org/m", str(tmp_path / "m"))
+    assert (tmp_path / "m").is_file() and waits == [7, 10]
+    for codes, n in (([404], 0), ([429] * 4, 3)):
+        answers[:], waits[:] = codes, []
+        with pytest.raises(HTTPError):
+            helpers._download("https://example.org/m", str(tmp_path / "x"))
+        assert len(waits) == n and not answers
+
+
 def test_cli_saves_figures_without_a_window_toolkit(tmp_path):
     """--save_png failed on a computer where Tk was broken, because matplotlib prepared a window for the saved figure."""
     import matplotlib
