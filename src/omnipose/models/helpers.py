@@ -2,6 +2,8 @@
 import os
 import pathlib
 import shutil
+import time
+from urllib.error import HTTPError
 
 from .logging import models_logger
 from .. import io
@@ -19,6 +21,20 @@ def model_path(model_type, model_index, use_torch):
 
 
 
+def _download(url, path, waits=(2, 10, 30)):
+    """Download a model, and try again after a wait when the server is busy or limits requests."""
+    for wait in (*waits, None):
+        try:
+            return io.download_url_to_file(url, path, progress=True)
+        except HTTPError as e:
+            if wait is None or e.code not in (429, 500, 502, 503, 504):
+                raise
+            after = (e.headers or {}).get("Retry-After") or ""
+            wait = min(int(after), 60) if after.isdigit() else wait
+            models_logger.warning("The model server answered %s (%s). Trying again in %d s", e.code, e.reason, wait)
+            time.sleep(wait)
+
+
 def cache_model_path(basename):
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     url = f'{_MODEL_URL}/{basename}'
@@ -26,7 +42,7 @@ def cache_model_path(basename):
     if not os.path.exists(cached_file):
         models_logger.info('Downloading: "{}" to {}\n'.format(url, cached_file))
         print(url, cached_file)
-        io.download_url_to_file(url, cached_file, progress=True)
+        _download(url, cached_file)
     return cached_file
 
 
