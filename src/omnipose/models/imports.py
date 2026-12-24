@@ -28,7 +28,7 @@ from .. import core, data, transforms, metrics, utils, plot
 from .registry import CP_MODELS, C2_MODEL_NAMES, BD_MODEL_NAMES, MODEL_NAMES
 from ..gpu import empty_cache
 from ..networks import assign_device, parse_model_string, UnetND
-from ..networks.equivariant import EquivariantUnetND, read_arch
+from ..networks.equivariant import EquivariantUnetND, read_model_shape
 from ..transforms.imports import torch_zoom
 from ..transforms.imports import hysteresis_threshold
 from ..core.steps import follow_flows_batch

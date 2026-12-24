@@ -657,3 +657,26 @@ def read_arch(filename):
     except Exception:  # noqa: BLE001
         return None
     return sd.get('__omnipose_arch__') if isinstance(sd, dict) else None
+
+
+def read_model_shape(filename):
+    """What a saved model says about its own network, so that nobody has to remember how it was trained.
+
+    Returns ``(shape, header)``. ``shape`` is a dict with ``nchan`` (image channels), ``nout`` (output channels), ``dim``, and
+    ``nsample`` (resolution levels); ``header`` is what :func:`read_arch` returns. Both are None if the file is not an Omnipose
+    or Cellpose network."""
+    try:
+        sd = torch.load(filename, map_location='cpu', weights_only=True)
+    except Exception:  # noqa: BLE001 - load_model reports what is wrong with the file
+        return None, None
+    if not isinstance(sd, dict):
+        return None, None
+    header = sd.get('__omnipose_arch__')
+    if header is not None:
+        nbase = list(header['nbase'])
+        return dict(nchan=nbase[0], nout=header['nout'], dim=header['dim'], nsample=len(nbase) - 1), header
+    first, last = (sd.get(k) for k in ('downsample.down.res_down_0.conv.conv_0.2.weight', 'output.2.weight'))
+    if first is None or last is None:
+        return None, None
+    levels = {k.split('.')[2] for k in sd if k.startswith('downsample.down.res_down_')}
+    return dict(nchan=first.shape[1], nout=last.shape[0], dim=last.ndim - 2, nsample=len(levels)), None

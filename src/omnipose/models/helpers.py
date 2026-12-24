@@ -1,8 +1,7 @@
 """Model file lookup: built-in model names, downloads, and paths."""
 import os
 import pathlib
-
-import numpy as np
+import shutil
 
 from .logging import models_logger
 from .. import io
@@ -29,6 +28,59 @@ def cache_model_path(basename):
         print(url, cached_file)
         io.download_url_to_file(url, cached_file, progress=True)
     return cached_file
+
+
+def user_models():
+    """Models added with :func:`add_model` (or in the viewer): a dict of name to file path."""
+    try:
+        from ocdkit.viewer.model_registry import list_models
+        return {m['name']: m['path'] for m in list_models(plugin='omnipose') if m['exists']}
+    except Exception:  # noqa: BLE001 - the list is a convenience; loading by path always works
+        return {}
+
+
+def add_model(filename, name=None):
+    """Make your own model available by name, like the built-in ones.
+
+    Copies the file to the model folder and adds the name to the viewer's model list, so that
+    ``OmniModel(model_type=name)``, ``--pretrained_model name``, and the viewer can all load it.
+
+    Parameters
+    ----------
+    filename : str or path
+        saved model file
+    name : str, optional
+        name to use; the file name if None
+
+    Returns
+    -------
+    path : str
+        the copy in the model folder
+    """
+    from ocdkit.viewer.model_registry import add_model as register
+    from ..networks.equivariant import read_model_shape
+    from .registry import MODEL_NAMES
+    filename = pathlib.Path(filename).expanduser()
+    name = name or filename.name
+    if not filename.is_file():
+        raise FileNotFoundError(f'no model file at {filename}')
+    if name in MODEL_NAMES or name != pathlib.Path(name).name:
+        raise ValueError(f'{name!r} cannot be used as a model name: it is a built-in model or contains a folder')
+    if read_model_shape(filename)[0] is None:
+        raise ValueError(f'{filename} is not a saved Omnipose model')
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    path = MODEL_DIR / name
+    if not (path.exists() and path.samefile(filename)):
+        if path.exists() and user_models().get(name) != os.fspath(path):
+            raise FileExistsError(f'{path} exists and was not added by add_model; choose another name')
+        shutil.copyfile(filename, path)
+    register(name, os.fspath(path), plugin='omnipose')
+    return os.fspath(path)
+
+
+def _unknown_model(what, names):
+    return (f'{what}. Built-in models: {", ".join(names)}.'
+            + (f' Your models: {", ".join(user_models())}.' if user_models() else ''))
 
 
 def resolve_model_init_config(
@@ -59,10 +111,14 @@ def resolve_model_init_config(
         # leave as None to avoid filesystem checks in pure config usage
         pretrained_model_exists = None
 
+    # A wrong path or a misspelled name used to load the Cellpose model "cyto" with only a line in the log.
+    if model_type is not None and model_type not in model_names:
+        raise ValueError(_unknown_model(f'there is no model named {model_type!r}', model_names))
+    if model_type is None and pretrained_model and pretrained_model_exists is False:
+        raise FileNotFoundError(_unknown_model(f'there is no model file at {pretrained_model[0]!r}', model_names))
+
     if model_type is not None or (pretrained_model and pretrained_model_exists is False):
         model_name = model_type
-        if not np.any([model_name == s for s in model_names]):
-            model_name = "cyto"
         if pretrained_model and pretrained_model_exists is False:
             warn_bad_path = True
 
@@ -120,6 +176,13 @@ def resolve_pretrained_model(
     pretrained_model_exists = None
     if pretrained_model:
         pretrained_model_exists = os.path.exists(pretrained_model[0])
+        if not pretrained_model_exists and model_type is None and len(pretrained_model) == 1:
+            model_type = str(pretrained_model[0]) if pretrained_model[0] in model_names else None
+            added = user_models().get(str(pretrained_model[0]))
+            if added:
+                pretrained_model, pretrained_model_exists = [added], True
+    if model_type is not None and model_type not in model_names and model_type in (added := user_models()):
+        pretrained_model, pretrained_model_exists, model_type = [added[model_type]], True, None
 
     config = resolve_model_init_config(
         pretrained_model=pretrained_model,
@@ -133,7 +196,7 @@ def resolve_pretrained_model(
     )
 
     if config["warn_bad_path"]:
-        models_logger.warning("pretrained model has incorrect path")
+        models_logger.warning(f"no model file at {pretrained_model[0]}, using {config['model_name']} instead")
     if config["model_name"] is not None:
         models_logger.info(f">>{config['model_name']}<< model set to be used")
         pretrained_model = [

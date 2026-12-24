@@ -371,45 +371,13 @@ class UnetND(nn.Module):
 
         
     def load_model(self, filename, cpu=False):
-        if not cpu:
-            target_device, _ = get_device()
-            try:
-                self.load_state_dict(torch.load(filename,
-                                                map_location=target_device,
-                                                weights_only=True))
-            except RuntimeError as e:
-                if "Attempting to deserialize object on a CUDA device" not in str(e):
-                    raise
-                self.load_state_dict(torch.load(filename,
-                                                map_location=torch_CPU,
-                                                weights_only=True))
-
-        else:
-            self.__init__(self.nbase,
-                          self.nout,
-                          self.sz,
-                          self.residual_on,
-                          self.style_on,
-                          self.concatenation,
-                          self.mkldnn,
-                          self.dim,
-                          self.checkpoint,
-                          self.do_dropout,
-                          self.kernel_size, self.scale_factor, self.dilation)
+        """Load saved weights. Raises if they do not fit this network (on the CPU this used to print a message and
+        go on with random weights)."""
+        dev = torch_CPU if cpu else get_device()[0]
+        try:
+            state_dict = torch.load(filename, map_location=dev, weights_only=True)
+        except RuntimeError as e:
+            if "Attempting to deserialize object on a CUDA device" not in str(e):
+                raise
             state_dict = torch.load(filename, map_location=torch_CPU, weights_only=True)
-            # print('ggg',state_dict)
-            try:
-#                 from collections import OrderedDict
-#                 new_state_dict = OrderedDict()
-
-#                 for k, v in state_dict.items():
-#                     if 'module' not in k:
-#                         k = 'module.'+k
-#                     else:
-#                         k = k.replace('features.module.', 'module.features.')
-#                     new_state_dict[k]=v
-
-#                 self.load_state_dict(new_state_dict, strict=False)
-                self.load_state_dict(state_dict, strict=False)
-            except Exception as e:  # pragma: no cover
-                print('failed to load model', e)
+        self.load_state_dict(state_dict)

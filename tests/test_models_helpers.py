@@ -1,5 +1,7 @@
 import os
 
+import pytest
+
 from omnipose.models import helpers
 
 
@@ -36,20 +38,12 @@ def test_resolve_pretrained_model_from_name(monkeypatch, tmp_path):
     assert "nclasses" in updates
 
 
-def test_resolve_model_init_config_fallback_cyto():
-    config = helpers.resolve_model_init_config(
-        pretrained_model=["missing/path"],
-        model_type=None,
-        net_avg=True,
-        model_names=["cyto"],
-        bd_model_names=[],
-        c2_model_names=[],
-        omni=False,
-        pretrained_model_exists=False,
-    )
-    assert config["model_name"] == "cyto"
-    assert config["model_indices"] == [0, 1, 2, 3]
-    assert config["warn_bad_path"] is True
+def test_resolve_model_init_config_wrong_path_or_name_raises():
+    kw = dict(net_avg=True, model_names=["cyto"], bd_model_names=[], c2_model_names=[], omni=False)
+    with pytest.raises(FileNotFoundError, match="missing/path.*cyto"):
+        helpers.resolve_model_init_config(pretrained_model=["missing/path"], model_type=None, pretrained_model_exists=False, **kw)
+    with pytest.raises(ValueError, match="no model named 'typo'"):
+        helpers.resolve_model_init_config(pretrained_model=None, model_type="typo", **kw)
 
 
 def test_resolve_model_init_config_no_model_type():

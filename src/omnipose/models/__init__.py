@@ -1,7 +1,7 @@
 """The model class (:class:`OmniModel`), its eval and train methods, and the model registry."""
 
 from .imports import *
-from .helpers import resolve_pretrained_model
+from .helpers import resolve_pretrained_model, add_model, user_models
 
 
 
@@ -9,9 +9,9 @@ def _model_props(
     omni=True,
     nclasses=None,
     logits=False,
-    nsample=4,
+    nsample=None,
     diam_mean=30.0,
-    nchan=1,
+    nchan=None,
     allow_blank_masks=False,
     channel_axis=None,
 ):
@@ -37,7 +37,8 @@ class OmniModel:
         path to pretrained model(s); if None or False, no file is loaded
 
     model_type : str, optional
-        name of a built-in model, e.g. ``'bact_phase_affinity'``; if None, pretrained_model used
+        name of a built-in model, e.g. ``'bact_phase_affinity'``, or of your own model added with
+        :func:`omnipose.models.add_model`; if None, pretrained_model used
 
     net_avg : bool, default True
         loads the 4 built-in networks and averages them if True, loads one network if False
@@ -53,15 +54,20 @@ class OmniModel:
     diam_mean : float, default 30.0
         mean 'diameter' used for rescaling; 17. for ``'nuclei'`` models, 30. for all others
 
-    nchan : int, default 1
-        number of image channels the network takes (set to 2 for two-channel named models)
+    nchan : int, optional
+        number of image channels the network takes; 1 for a new model
 
-    nclasses : int, default None
-        number of abstract prediction classes (2 = distance + flow, 3 = + boundary);
-        set from the model name for named models, required otherwise
+    nclasses : int, optional
+        number of abstract prediction classes (2 = distance + flow, 3 = + boundary); 2 for a new model
 
-    dim : int, default 2
-        number of spatial dimensions of the network (2 or 3)
+    dim : int, optional
+        number of spatial dimensions of the network (2 or 3); 2 for a new model
+
+    nsample : int, optional
+        number of resolution levels of the network; 4 for a new model
+
+        ``nchan``, ``nclasses``, ``dim``, and ``nsample`` only matter for new models: a saved model is always built the way it
+        was trained, which is read from the file. A different value given here is ignored with a warning.
 
     arch : str, default None
         ``'unet'`` (UnetND) or ``'eq-unet'`` (networks.equivariant.EquivariantUnetND, whose predictions transform
@@ -98,8 +104,8 @@ class OmniModel:
         eq_backend = kwargs.pop('eq_backend', 'auto')
         if isinstance(pretrained_model, np.ndarray):
             pretrained_model = list(pretrained_model)
-        elif isinstance(pretrained_model, str):
-            pretrained_model = [pretrained_model]
+        elif isinstance(pretrained_model, (str, os.PathLike)):
+            pretrained_model = [os.fspath(pretrained_model)]
                 
         # initialize according to arguments
         # these are overwritten if a model requires it (bact_omni the most restrictive)
@@ -123,9 +129,23 @@ class OmniModel:
                 omni=self.omni,
             )
         )
-        if updates:
-            self.__dict__.update(updates)
-        else:
+        # The file knows its network: nchan, nclasses, dim, and nsample are read from it.
+        asked = {k: v for k, v in kwargs.items() if k in ('nchan', 'nclasses', 'dim', 'nsample') and v is not None}
+        saved, header = None, None
+        if pretrained_model and os.path.isfile(str(pretrained_model[0])):
+            saved, header = read_model_shape(pretrained_model[0])
+        shape = {'nchan': 1, 'nclasses': 2, 'dim': 2, 'nsample': 4, **asked, **(updates or {})}
+        if saved is not None:
+            shape = dict(saved, nclasses=saved['nout'] - (0 if self.logits else saved['dim'] - 1))
+            del shape['nout']
+            wrong = [f'{k}={v} (the model has {shape[k]})' for k, v in asked.items() if v != shape[k]]
+            if wrong:
+                models_logger.warning(f'ignoring {", ".join(wrong)}: a saved model keeps the network it was trained with')
+        self.__dict__.update(updates or {})
+        self.__dict__.update(shape)
+        net_kwargs['dim'] = self.dim
+
+        if not updates:
             if pretrained_model:
                 pretrained_model_string = pretrained_model[0]
                 params = parse_model_string(pretrained_model_string)
@@ -172,15 +192,10 @@ class OmniModel:
         net_kwargs["residual_on"] = residual_on
         net_kwargs["style_on"] = style_on
         net_kwargs["concatenation"] = concatenation
-        header = None
-        if pretrained_model and len(pretrained_model) == 1 and os.path.isfile(str(pretrained_model[0])):
-            header = read_arch(pretrained_model[0])
         if header is not None:
             arch, group, eq_width = header['arch'], header['group'], header['eq_width']
             fixed_axes = tuple(header.get('fixed_axes', ()))
-            if list(header['nbase']) != list(self.nbase) or header['nout'] != self.nclasses or header['dim'] != self.dim:
-                raise ValueError(f"model file was saved for nbase {header['nbase']}, nout {header['nout']}, "
-                                 f"dim {header['dim']}; this model has {self.nbase}, {self.nclasses}, {self.dim}")
+            self.nbase = list(header['nbase'])
         if arch is None:
             eq_3d = (self.dim == 3 and not pretrained_model and self.nclasses >= self.dim and residual_on
                      and not concatenation and not net_kwargs.get('dropout', False)
