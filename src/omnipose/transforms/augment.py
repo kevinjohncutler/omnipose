@@ -649,9 +649,9 @@ def random_crop_warp(img, Y, tyx, v1, v2, nchan, rescale_factor, scale_range, ga
 
     if depth > 100:
         raise ValueError(
-            "Sparse or over-dense image detected. "
-            f"Problematic index is: {ind}. Image shape is: {img.shape}. "
-            f"tyx is: {tyx}. rescale_factor is {rescale_factor}"
+            f"Sparse or over-dense image detected: {depth} random crops of {tyx} pixels had no cells, or nothing but one "
+            f"cell. Training image (counted from 0): {ind}, shape {img.shape}, rescale_factor {rescale_factor}. Check its "
+            "labels, use larger crops (tyx), or train on such crops too with allow_blank_masks=True (--allow_blank_masks)."
         )
     if depth > 200:
         raise ValueError(
