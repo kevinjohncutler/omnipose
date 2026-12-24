@@ -60,8 +60,10 @@ def show_segmentation(fig, img, maski, flowi, bdi=None, channels=None, file_name
     if img0.ndim == 2:
         img0 = image_to_rgb(img0, channels=channels)
     else:
-        if channel_axis is None:
-            channel_axis = 0
+        if channel_axis is None:      # (H, W, 3 or 4) is a color image; anything else has its channels first
+            channel_axis = -1 if img0.shape[-1] in (3, 4) and img0.shape[0] > 4 else 0
+            if channel_axis == -1:
+                img0 = img0[..., :3]
         if img0.shape[0] == 3 and channel_axis != -1:
             img0 = np.transpose(img0, (1, 2, 0))
         if img0.shape[channel_axis] != 3:

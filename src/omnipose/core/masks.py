@@ -623,7 +623,7 @@ def get_masks(p, bd, dist, mask, inds, nclasses=2, cluster=False,
             o_inds = np.where(labels == -1)[0]
             if len(o_inds):
                 outliers = newinds[o_inds]
-                nearest_dists, nearest_indices = tree.query(outliers, k=5)
+                nearest_dists, nearest_indices = tree.query(outliers, k=range(1, min(5, len(newinds)) + 1))
 
                 nearest_labels = labels[nearest_indices]
 
@@ -718,9 +718,9 @@ def follow_flows(dP, dist, inds, niter=None, interp=True, use_gpu=True,
                                   dist=torch.as_tensor(dist, device=device)[None],
                                   min_depth=min_depth)
 
-        final_points[cell_px] = final_p.squeeze()
+        final_points[cell_px] = final_p.reshape(1, dim, -1)      # not squeeze: there may be a single pixel
 
-    p = final_points.squeeze().cpu().numpy()
+    p = final_points[0].cpu().numpy()
     if verbose:
         omnipose_logger.info('done follow_flows')
     return p, inds, tr

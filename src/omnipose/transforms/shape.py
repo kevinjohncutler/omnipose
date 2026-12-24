@@ -61,6 +61,8 @@ def convert_image(
             transforms_logger.critical("ERROR: two channels not specified")
             raise ValueError("ERROR: two channels not specified")
         x = reshape(x, channels=channels, channel_axis=channel_axis)
+        # reshape always makes two channels (segment, nucleus); a one-channel model takes the first
+        x = x[..., :nchan]
     else:
         if x.shape[-1] > nchan and x.ndim > dim:
             transforms_logger.warning(
@@ -195,10 +197,10 @@ def reshape_and_normalize_data(train_data, test_data=None, channels=None, channe
             if channels is None:
                 if channel_axis is not None:
                     data[i] = move_axis(data[i], axis=channel_axis, pos="first")
-                else:
+                elif data[i].ndim > dim and i == 0:
                     transforms_logger.warning(
-                        "No channel axis specified. Image shape is %s. Supply channel_axis if incorrect.",
-                        data[i].shape,
+                        "No channel axis specified. The first image has shape %s, read as channels first. "
+                        "Supply channel_axis if incorrect.", data[i].shape,
                     )
 
             if channels is not None:
