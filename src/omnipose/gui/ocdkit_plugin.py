@@ -49,7 +49,6 @@ def _get_segmenter():
 # share the same source of truth.
 _BUILTIN_MODELS: list[str] = [
     "bact_phase_affinity",
-    "bact_fluor_affinity",
     "bact_phase_omni",
     "bact_fluor_omni",
     "cyto2_omni",

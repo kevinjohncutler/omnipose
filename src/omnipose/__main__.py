@@ -23,7 +23,7 @@ GUI_FLAGS = {
     "--eval-js",
 }
 
-CLI_FLAGS = {"--dir", "--train", "--train_size"}
+CLI_FLAGS = {"--dir", "--train", "--train_size", "--add_model"}
 
 
 def _wants_gui(argv: list[str]) -> bool:
