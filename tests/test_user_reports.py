@@ -234,6 +234,25 @@ def test_cli_asks_for_a_model(tmp_path):
     assert [f.name for f in tmp_path.iterdir()] == ["a.tif"]
 
 
+def test_cli_saves_figures_without_a_window_toolkit(tmp_path):
+    """--save_png failed on a computer where Tk was broken, because matplotlib prepared a window for the saved figure."""
+    import matplotlib
+    import matplotlib.pyplot as plt
+    model = tmp_path / "model"
+    _model().net.save_model(str(model))
+    (tmp_path / "imgs").mkdir()
+    io.imwrite(str(tmp_path / "imgs" / "a.tif"), _cells()[0])
+    before = matplotlib.get_backend()
+    plt.switch_backend("svg")  # stands for any other choice
+    try:
+        runner.main(["--dir", str(tmp_path / "imgs"), "--pretrained_model", str(model), "--mask_threshold", "1000",
+                     "--save_png", "--no_npy"])
+        assert matplotlib.get_backend().lower() == "agg"
+        assert (tmp_path / "imgs" / "a_cp_output.png").is_file()
+    finally:
+        plt.switch_backend(before)
+
+
 def test_training_on_color_images_says_how(tmp_path):
     """Color images need their channel axis; the error names it, and the settings it suggests work."""
     img, lbl = _cells()

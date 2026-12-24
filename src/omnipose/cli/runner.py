@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import random
 
+import matplotlib
 import numpy as np
 from tqdm import tqdm
 import torch
@@ -96,6 +97,8 @@ def _run_evaluation(args) -> None:
         # without this, a new network with random weights would run and save its output as masks
         raise SystemExit("Name the model to segment with, for example --pretrained_model bact_phase_omni, or give the path "
                          "to your own. To train a new model, add --train.")
+    # figures only go to files here, so do not load a window toolkit, which can be missing or broken
+    matplotlib.use("Agg")
     if args.tyx is not None:
         args.tyx = tuple(int(s) for s in args.tyx.split(","))
 
