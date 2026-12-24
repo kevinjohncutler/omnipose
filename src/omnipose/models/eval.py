@@ -213,6 +213,12 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
         p = Path(x)
         x = sorted(str(f) for f in p.iterdir() if f.suffix.lower() in _IMAGE_EXTS) if p.is_dir() else [x]
 
+    # --- Color image: channels last. As an array of 2D images it would be read as one image per row. ---
+    if (isinstance(x, np.ndarray) and channel_axis is None and z_axis is None and self.dim == 2 and not do_3D
+            and x.ndim == 3 and x.shape[-1] in (3, 4) and min(x.shape[:2]) > 4):
+        x, channel_axis = x[..., :3], -1                          # without the alpha channel
+        channels = [0, 0] if channels is None else channels       # [0, 0]: average to gray
+
     # --- Detect input form ---
     is_dataset = isinstance(x, torch.utils.data.Dataset)
     is_image = is_stack = False
@@ -220,7 +226,7 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
 
     if isinstance(x, np.ndarray) or (isinstance(x, list) and x and not isinstance(x[0], str)):
         is_grey   = channels is None or np.sum(channels) == 0
-        slice_ndim = self.dim + do_3D + (self.nchan > 1 and not is_grey) + (channel_axis is not None)
+        slice_ndim = self.dim + do_3D + ((self.nchan > 1 and not is_grey) or channel_axis is not None)
         if isinstance(x, np.ndarray):
             dim_diff = x.ndim - slice_ndim
             is_image, is_stack = dim_diff == 0, dim_diff == 1
