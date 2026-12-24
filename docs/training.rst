@@ -36,7 +36,7 @@ The main commands here are:
 
 :bash:`--channel_axis` 
     lets you specify where your channels are in your arrays. Conventional ordering is CYX for multichannel 2D images (:bash:`--channel_axis 0`). 
-    :bash:`--channel_axis` defaults to :py:`None`, which in training means grayscale (YX) or CYX images. If the channels come last, as in RGB images (YXC), you must pass :bash:`--channel_axis 2`; otherwise training stops with the error ``training data and labels are not the same shape``. 
+    :bash:`--channel_axis` defaults to :py:`None`, which in training means grayscale (YX) or CYX images. If the channels come last, as in RGB images (YXC), pass :bash:`--nchan 3 --channel_axis -1`; otherwise training stops with an error that names these settings. 
 
 
 :header-2:`Hyperparameters`

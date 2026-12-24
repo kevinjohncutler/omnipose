@@ -234,6 +234,19 @@ def test_cli_asks_for_a_model(tmp_path):
     assert [f.name for f in tmp_path.iterdir()] == ["a.tif"]
 
 
+def test_training_on_color_images_says_how(tmp_path):
+    """Color images need their channel axis; the error names it, and the settings it suggests work."""
+    img, lbl = _cells()
+    io.imwrite(str(tmp_path / "a.png"), np.repeat(img[..., None], 3, -1))
+    io.imwrite(str(tmp_path / "a_masks.tif"), lbl.astype(np.uint16))
+    cmd = ["--train", "--dir", str(tmp_path), "--mask_filter", "_masks", "--pretrained_model", "None", "--n_epochs", "1",
+           "--batch_size", "1", "--tyx", "64,64", "--min_train_masks", "1", "--model_name_out", "m", "--no-compile"]
+    with pytest.raises(ValueError, match="--nchan 3 --channel_axis -1"):
+        runner.main(cmd)
+    runner.main(cmd + ["--nchan", "3", "--channel_axis", "-1"])
+    assert (tmp_path / "models" / "m").is_file()
+
+
 def test_imagej_files_and_their_byte_order_16(tmp_path):
     """ImageJ, Fiji, and QuPath write big-endian TIFF files, and tifffile returns their labels with an explicit byte order."""
     import tifffile
