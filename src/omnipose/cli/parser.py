@@ -38,7 +38,9 @@ def get_arg_parser():
     # model settings
     model_args = parser.add_argument_group("model arguments")
     model_args.add_argument("--pretrained_model", required=False, default=None,
-                            type=none_or_str, help="model to use")
+                            type=none_or_str, help="model to use: a built-in name, the path to your own, or the name of one "
+                                                    "added with --add_model. Needed to segment images. With --train, None starts a "
+                                                    "new model")
     model_args.add_argument("--arch", default=None, choices=["unet", "eq-unet"],
                             help="network for a new model. Default: eq-unet (rotation- and flip-equivariant) in 3D, unet in 2D. "
                                  "Saved models load with their own network.")
