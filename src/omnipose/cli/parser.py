@@ -31,8 +31,9 @@ def get_arg_parser():
     input_img_args.add_argument("--invert", action="store_true", help="invert grayscale channel")
     input_img_args.add_argument("--all_channels", action="store_true",
                                 help="use all channels in image if using own model and images with special channels")
-    input_img_args.add_argument("--dim", default=2, type=int,
-                                help="number of spatiotemporal dimensions of images (not counting channels). Default: %(default)s")
+    input_img_args.add_argument("--dim", default=None, type=int,
+                                help="number of spatiotemporal dimensions of images (not counting channels), for a new model. "
+                                     "Default: 2. A saved model knows its own.")
 
     # model settings
     model_args = parser.add_argument_group("model arguments")
@@ -41,18 +42,21 @@ def get_arg_parser():
     model_args.add_argument("--arch", default=None, choices=["unet", "eq-unet"],
                             help="network for a new model. Default: eq-unet (rotation- and flip-equivariant) in 3D, unet in 2D. "
                                  "Saved models load with their own network.")
-    model_args.add_argument("--nclasses", default=2, type=int,
-                            help="number of abstract prediction classes (2 = distance + flow, 3 = + boundary). Default: %(default)s")
-    model_args.add_argument("--nchan", default=1, type=int,
-                            help="number of channels on which model is trained. Default: %(default)s")
+    model_args.add_argument("--add_model", default=None, type=str, metavar="FILE",
+                            help="copy your own model to the model folder, so that --pretrained_model and the viewer know it by name")
+    model_args.add_argument("--nclasses", default=None, type=int,
+                            help="number of abstract prediction classes of a new model (2 = distance + flow, 3 = + boundary). "
+                                 "Default: 2. A saved model knows its own.")
+    model_args.add_argument("--nchan", default=None, type=int,
+                            help="number of image channels of a new model. Default: 1. A saved model knows its own.")
     model_args.add_argument("--kernel_size", default=2, type=int,
                             help="kernel size for maskpool. Starts at 2, higher means more aggressive downsampling (currently has no effect).")
     model_args.add_argument("--scale_factor", default=2, type=int,
                             help="scale factor for upscaling / downscaling (currently has no effect)")
     model_args.add_argument("--dilation", default=1, type=int,
                             help="dilation for convolutions in model (currently has no effect)")
-    model_args.add_argument("--nsample", default=4, type=int,
-                            help="number of up or down sampling layers in model. Default: %(default)s")
+    model_args.add_argument("--nsample", default=None, type=int,
+                            help="number of up or down sampling layers in a new model. Default: 4")
     model_args.add_argument("--logits", action="store_true",
                             help="use logits for all prediction classes")
     model_args.add_argument("--omni", dest="omni", action="store_true",
@@ -73,6 +77,10 @@ def get_arg_parser():
                                 help="same as --no_resample (Omnipose models do not use network averaging)")
     algorithm_args.add_argument("--no_resample", action="store_true",
                                 help="run dynamics at the rescaled size (faster for images with large diameters); masks are returned at that size")
+    algorithm_args.add_argument("--tile", action="store_true",
+                                help="run the network on overlapping tiles, for images or volumes too large for the GPU memory")
+    algorithm_args.add_argument("--bsize", default=None, type=int,
+                                help="tile size in pixels with --tile. In 3D, 96 to 128 needs far less memory than the default. Default: 224")
     algorithm_args.add_argument("--no_net_avg", action="store_true",
                                 help="run 1 network instead of averaging 4 (only for the Cellpose models cyto, nuclei, and cyto2 with --no_omni)")
     algorithm_args.add_argument("--no_interp", action="store_true",
@@ -84,7 +92,7 @@ def get_arg_parser():
     algorithm_args.add_argument("--rescale", required=False, default=None, type=float,
                                 help="image rescaling factor (r = model diameter / diameter; r > 1 upsamples)")
     algorithm_args.add_argument("--stitch_threshold", required=False, default=0.0, type=float,
-                                help="compute masks in 2D then stitch together masks with IoU >= stitch_threshold across planes (not yet passed to eval by the CLI). Default: %(default)s")
+                                help="compute masks in 2D then stitch together masks with IoU >= stitch_threshold across planes. Default: %(default)s")
     algorithm_args.add_argument("--flow_threshold", default=0.4, type=float,
                                 help="flow error threshold, 0 turns off this optional QC step. Default: %(default)s")
     algorithm_args.add_argument("--mask_threshold", default=0, type=float,
@@ -134,7 +142,9 @@ def get_arg_parser():
                                default="_masks", type=str,
                                help="end string for masks to run on. Default: %(default)s")
     training_args.add_argument("--test_dir",
-                               default=[], type=str, help="folder containing test data (optional)")
+                               default=[], type=str, help="folder of test images and labels (optional); their loss is logged every --test_every epochs")
+    training_args.add_argument("--test_every",
+                               default=10, type=int, help="epochs between two evaluations of the test loss. Default: %(default)s")
     training_args.add_argument("--learning_rate",
                                default=0.2, type=float, help="learning rate. Default: %(default)s")
     training_args.add_argument("--n_epochs",
@@ -156,13 +166,15 @@ def get_arg_parser():
                                      "(off by default which means they are added) (currently has no effect)"))
     training_args.add_argument("--save_every",
                                default=100, type=int, help="number of epochs to skip between saves. Default: %(default)s")
+    training_args.add_argument("--model_name_out", default=None, type=str,
+                               help="file name of the trained model. Default: made from the settings, the folder, and the time")
     training_args.add_argument("--save_each", action="store_true",
                                help="save the model under a different filename per --save_every epoch for later comparison")
     training_args.add_argument("--no_save", action="store_true",
                                help="disable saving trained model checkpoints")
     training_args.add_argument("--RAdam", action="store_true", help="use RAdam instead of SGD")
     training_args.add_argument("--allow_blank_masks", action="store_true",
-                               help="allow training on images with no masks (default is to skip these images) (currently has no effect)")
+                               help="also train on images without cells, and on empty crops (default: such images are left out)")
 
     training_args.add_argument("--checkpoint", action="store_true",
                                help="turn on checkpoints to reduce memory usage (currently has no effect)")

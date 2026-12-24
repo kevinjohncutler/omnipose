@@ -51,31 +51,10 @@ def test_resolve_model_builtin(monkeypatch):
     assert calls["model_type"] == "cyto"
 
 
-def test_resolve_model_missing_path(monkeypatch):
-    calls = {}
-
-    class DummyModel:
-        def __init__(self, **kwargs):
-            calls.update(kwargs)
-
-    monkeypatch.setattr(runner.models, "MODEL_NAMES", [])
-    monkeypatch.setattr(runner.models, "OmniModel", DummyModel)
-    monkeypatch.setattr(runner.os.path, "exists", lambda _: False)
-
-    args = types.SimpleNamespace(
-        pretrained_model="missing",
-        omni=False,
-        use_gpu=False,
-        fast_mode=True,
-        no_net_avg=False,
-        nclasses=2,
-        logits=False,
-        nsample=4,
-        nchan=1,
-        dim=2,
-    )
-    runner._resolve_model(args, device="cpu", norm_type="batch")
-    assert calls["model_type"] == "cyto"
+def test_resolve_model_missing_path():
+    args = runner.get_arg_parser().parse_args(["--dir", ".", "--pretrained_model", "missing"])
+    with pytest.raises(FileNotFoundError, match="no model file at 'missing'"):
+        runner._resolve_model(args, device=None, norm_type="batch")
 
 
 def test_run_evaluation_no_images(monkeypatch):
