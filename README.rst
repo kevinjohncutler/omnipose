@@ -40,6 +40,16 @@ segmentation panel exposes Omnipose-specific controls and the
 `ncolor <https://github.com/kevinjohncutler/ncolor>`__ label representation
 for display (on by default).
 
+To correct masks by hand, press ``B`` to paint, hold ``E`` to erase, press ``I`` to
+pick up the label of the cell you click, and ``G`` to fill a cell with the
+current label. Label ``0`` is the background, so ``0``, ``G``, and a click
+remove a cell. To merge two cells, press ``I`` and click one, then press ``G``
+and click the other. ``Ctrl+Z`` (``Cmd+Z`` on a Mac) undoes the last edit.
+``Ctrl+S`` saves the masks next to the image as ``<image>_masks.tif``, the name
+that training looks for by default. If the image already had a mask file, that
+file is kept and your version is saved as ``<image>_masks_edited.tif``. If you
+opened the image with the file picker, the masks are downloaded instead.
+
 The same server can run headless for remote use:
 
 .. code-block:: bash
