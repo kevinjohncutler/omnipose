@@ -26,13 +26,14 @@ import math
 
 import numpy as np
 import torch
+from ocdkit.utils.gpu import triton_ready
 
 from . import metal_kernels
 
 
 @functools.cache
 def available() -> bool:
-    """Whether Triton is installed with the features these kernels use.
+    """Whether Triton can start and has the features these kernels use.
 
     ``triton.language.extra.libdevice``
     (and ``enable_fp_fusion``) arrived in Triton 3.0; torch 2.2 and 2.3 ship Triton 2.x, which gets the torch
@@ -41,7 +42,7 @@ def available() -> bool:
         import triton
         import triton.language  # noqa: F401
         from triton.language.extra import libdevice  # noqa: F401
-        return int(triton.__version__.split(".")[0]) >= 3
+        return int(triton.__version__.split(".")[0]) >= 3 and triton_ready()
     except Exception:
         return False
 

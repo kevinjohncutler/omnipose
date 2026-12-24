@@ -28,6 +28,7 @@ import itertools
 
 import numpy as np
 import torch
+from ocdkit.utils.gpu import triton_ready
 
 from . import metal_kernels
 
@@ -36,14 +37,14 @@ _LABEL_DTYPES = (torch.int32, torch.int64)
 
 @functools.cache
 def available() -> bool:
-    """Whether Triton 3.0 or later is installed.
+    """Whether Triton 3.0 or later is installed and can start.
 
     These kernels are written and tested for that version (the same check as eikonal_triton.available). torch 2.2 and 2.3 ship Triton 2.x and get the torch path."""
     try:
         import triton
         import triton.language  # noqa: F401
         from triton.language.extra import libdevice  # noqa: F401
-        return int(triton.__version__.split(".")[0]) >= 3
+        return int(triton.__version__.split(".")[0]) >= 3 and triton_ready()
     except Exception:
         return False
 

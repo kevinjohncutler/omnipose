@@ -4,10 +4,10 @@ from .imports import *
 
 import functools
 import os
-import importlib.util
 from typing import List
 import torch.nn.functional as F
 from scipy.special import expit
+from ocdkit.utils.gpu import triton_ready
 
 
 @functools.cache
@@ -18,13 +18,14 @@ def _inductor_compiles_for(device: torch.device) -> bool:
     package (Linux wheels of PyTorch bring it, Windows wheels do not) and, on
     NVIDIA, compute capability 7.0 or newer (Pascal cards such as the GTX 1070 are
     6.x). Without either, the first call of a compiled function raises
-    GPUTooOldForTriton or TritonMissing. MPS and CPU tensors stay eager.
+    GPUTooOldForTriton or TritonMissing. Triton also has to start, which needs a
+    C compiler and the Python headers. MPS and CPU tensors stay eager.
     """
     if device.type != "cuda":
         return False
     if torch.version.hip is None and torch.cuda.get_device_capability(device) < (7, 0):
         return False
-    return importlib.util.find_spec("triton") is not None
+    return triton_ready()
 
 
 def _maybe_compile(fn):
