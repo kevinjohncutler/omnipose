@@ -13,7 +13,6 @@ import sys as _sys
 import threading
 import time
 import traceback as _tb
-from pathlib import Path
 from typing import Optional, Sequence
 
 from .imports import *
@@ -54,18 +53,6 @@ def append_gui_log(message: str) -> None:
         _impl(message)
     except Exception:
         pass
-
-
-def load_image_uint8(as_rgb: bool = False) -> np.ndarray:
-    """Fallback sample image loader (only used by `run_segmentation`, which
-    the plugin path doesn't call — kept for API parity)."""
-    try:
-        from ocdkit.viewer.sample_image import load_image_uint8 as _impl
-        return _impl(as_rgb=as_rgb)
-    except Exception:
-        return np.zeros((256, 256), dtype=np.uint8) if not as_rgb else np.zeros(
-            (256, 256, 3), dtype=np.uint8
-        )
 
 
 class Segmenter:
@@ -204,18 +191,16 @@ class Segmenter:
             )
             mask = self._select_first(masks)
             # OmniModel.eval returns masks with a leading batch dimension;
-            # drop it so the mask is 2D (H, W) for downstream ncolor / affinity.
+            # drop it so the mask is 2D (H, W) for the affinity graph.
             while mask.ndim > 2 and mask.shape[0] == 1:
                 mask = mask[0]
             mask_uint32 = np.ascontiguousarray(_as_label_array(mask).astype(np.uint32, copy=False))
             flow_components = self._extract_flows(flows)
             self._cache = self._build_cache(arr, flow_components, parsed, merged_options, mask_uint32.shape)
-            ncolor_mask = self._compute_ncolor_mask(mask_uint32, expand=True)
             if self._cache is None:
                 self._cache = {}
             cache = self._cache
             cache["mask"] = mask_uint32
-            cache["ncolor_mask"] = ncolor_mask
             cache["points_payload"] = None
             cache.pop("encoded_mask", None)  # invalidate base64 cache (#7)
             if parsed.get("affinity_seg"):
@@ -301,10 +286,8 @@ class Segmenter:
             )
             _t1 = _time.perf_counter() if _profile else None
             mask_uint32 = np.ascontiguousarray(_as_label_array(mask).astype(np.uint32, copy=False))
-            ncolor_mask = self._compute_ncolor_mask(mask_uint32, expand=True)
             _t2 = _time.perf_counter() if _profile else None
             cache["mask"] = mask_uint32
-            cache["ncolor_mask"] = ncolor_mask
             cache["points_payload"] = None
             cache.pop("encoded_mask", None)  # invalidate base64 cache (#7)
             cache["mask_shape"] = tuple(mask_uint32.shape)
@@ -329,18 +312,11 @@ class Segmenter:
             import sys as _sys
             print(
                 f"[resegment.profile] compute_masks={(_t1-_t0)*1000:.0f}ms "
-                f"ncolor={(_t2-_t1)*1000:.0f}ms cache={(_t3-_t2)*1000:.0f}ms "
+                f"cache={(_t3-_t2)*1000:.0f}ms "
                 f"total={(_t3-_t0)*1000:.0f}ms",
                 file=_sys.stderr, flush=True,
             )
         return mask_uint32
-
-    def get_ncolor_mask(self) -> Optional[np.ndarray]:
-        cache = self._cache or {}
-        ncolor_mask = cache.get("ncolor_mask")
-        if ncolor_mask is None:
-            return None
-        return np.asarray(ncolor_mask, dtype=np.uint32)
 
     @property
     def has_cache(self) -> bool:
@@ -678,71 +654,6 @@ class Segmenter:
             return mask_int
         return relabeled
 
-    def _compute_ncolor_mask(self, mask: np.ndarray, *, expand: bool = True) -> Optional[np.ndarray]:
-        try:
-            import ncolor
-        except ImportError:
-            return None
-        if mask.size == 0:
-            return None
-        mask_int = np.asarray(mask, dtype=np.int32)
-        mask_for_label = mask_int
-        try:
-            import fastremap  # type: ignore
-            unique = fastremap.unique(mask_int)
-            if unique.size:
-                unique = unique[unique > 0]
-            if unique.size:
-                mapping = {int(value): idx + 1 for idx, value in enumerate(unique)}
-                mask_for_label = fastremap.remap(mask_int, mapping, preserve_missing_labels=True, in_place=False)
-        except Exception:
-            _log_unexpected("_compute_ncolor_mask: fastremap path")
-            mask_for_label = mask_int
-        # n-coloring is a display nicety: `None` means "render with plain
-        # label colors". Any failure here (a stub/half-installed ncolor whose
-        # `label` attribute is missing, a broken compiled backend, a bad
-        # array) must not take the segmentation itself down with it.
-        try:
-            try:
-                labeled, ngroups = ncolor.label(
-                    mask_for_label,
-                    max_depth=20,
-                    expand=expand,
-                    return_n=True,
-                    format_input=False,
-                )
-            except TypeError:
-                try:
-                    labeled = ncolor.label(mask_for_label, max_depth=20, expand=expand, format_input=False)
-                except TypeError:
-                    labeled = ncolor.label(mask_for_label, max_depth=20, format_input=False)
-                ngroups = int(np.unique(labeled[labeled > 0]).size)
-        except Exception:
-            _log_unexpected("_compute_ncolor_mask: ncolor.label")
-            return None
-        try:
-            max_label = int(np.max(mask_int)) if mask_int.size else 0
-            report_max = min(max_label, 10)
-            mapping = {}
-            for label in range(1, report_max + 1):
-                coords = np.argwhere(mask_int == label)
-                if coords.size == 0:
-                    continue
-                y, x = coords[0]
-                mapping[label] = int(labeled[y, x])
-            print(f"[ncolor] label->group (1..{report_max}): {mapping}")
-            missing = (mask_int > 0) & (labeled == 0)
-            missing_count = int(np.count_nonzero(missing))
-            if missing_count:
-                missing_labels = np.unique(mask_int[missing])
-                sample_labels = missing_labels[:10].astype(int).tolist()
-                print(f"[ncolor] missing group pixels={missing_count} labels={sample_labels}")
-        except Exception:
-            _log_unexpected("_compute_ncolor_mask: diagnostics block")
-        labeled_uint32 = np.ascontiguousarray(labeled.astype(np.uint32, copy=False))
-        print(f"[ncolor] groups={ngroups}")
-        return labeled_uint32
-
     @staticmethod
     def _select_first(obj: Any) -> np.ndarray:
         if isinstance(obj, (list, tuple)):
@@ -1049,98 +960,3 @@ class Segmenter:
     def clear_cache(self) -> None:
         with self._eval_lock:
             self._cache = None
-
-
-# Global singleton
-_SEGMENTER = Segmenter()
-
-
-def run_segmentation(
-    settings: Mapping[str, Any] | None = None,
-    *,
-    state: "SessionState | None" = None,
-) -> dict[str, object]:
-    """Run full segmentation on the current image."""
-    from .session import SESSION_MANAGER
-
-    if state is None:
-        state = SESSION_MANAGER.get_or_create(None)
-    image = state.current_image if state.current_image is not None else load_image_uint8(as_rgb=True)
-    if isinstance(settings, Mapping) and 'use_gpu' in settings:
-        _SEGMENTER.set_use_gpu(bool(settings.get('use_gpu')))
-    mask = _SEGMENTER.segment(image, settings=settings or {})
-    mask_uint32 = np.ascontiguousarray(mask.astype(np.uint32, copy=False))
-    encoded = base64.b64encode(mask_uint32.tobytes()).decode("ascii")
-    height, width = mask_uint32.shape
-    flow_overlay, dist_overlay = _SEGMENTER.get_overlays()
-    ncolor_mask = _SEGMENTER.get_ncolor_mask()
-    encoded_ncolor = None
-    if ncolor_mask is not None:
-        encoded_ncolor = base64.b64encode(np.ascontiguousarray(ncolor_mask).tobytes()).decode("ascii")
-        try:
-            print(f"[segment] ncolor groups={int(np.unique(ncolor_mask[ncolor_mask>0]).size)}")
-        except Exception:
-            pass
-    affinity_graph = _SEGMENTER.get_affinity_graph_payload()
-    if affinity_graph is None:
-        try:
-            append_gui_log(f"[segment] affinity_graph missing; affinity_seg={bool(settings and settings.get('affinity_seg'))} cache={_SEGMENTER.has_cache}")
-        except Exception:
-            pass
-    points_payload = _SEGMENTER.get_points_payload()
-    return {
-        "mask": encoded,
-        "width": int(width),
-        "height": int(height),
-        "canRebuild": _SEGMENTER.has_cache,
-        "flowOverlay": flow_overlay,
-        "distanceOverlay": dist_overlay,
-        "nColorMask": encoded_ncolor,
-        "affinityGraph": affinity_graph,
-        "points": points_payload,
-    }
-
-
-def run_mask_update(
-    settings: Mapping[str, Any] | None = None,
-    *,
-    state: "SessionState | None" = None,
-) -> dict[str, object]:
-    """Re-run mask computation with updated settings (uses cached flows)."""
-    from .session import SESSION_MANAGER
-
-    if state is None:
-        state = SESSION_MANAGER.get_or_create(None)
-    if isinstance(settings, Mapping) and 'use_gpu' in settings:
-        _SEGMENTER.set_use_gpu(bool(settings.get('use_gpu')))
-    mask = _SEGMENTER.resegment(settings=settings or {})
-    mask_uint32 = np.ascontiguousarray(mask.astype(np.uint32, copy=False))
-    encoded = base64.b64encode(mask_uint32.tobytes()).decode("ascii")
-    height, width = mask_uint32.shape
-    flow_overlay, dist_overlay = _SEGMENTER.get_overlays()
-    ncolor_mask = _SEGMENTER.get_ncolor_mask()
-    encoded_ncolor = None
-    if ncolor_mask is not None:
-        encoded_ncolor = base64.b64encode(np.ascontiguousarray(ncolor_mask).tobytes()).decode("ascii")
-        try:
-            print(f"[rebuild] ncolor groups={int(np.unique(ncolor_mask[ncolor_mask>0]).size)}")
-        except Exception:
-            pass
-    affinity_graph = _SEGMENTER.get_affinity_graph_payload()
-    if affinity_graph is None:
-        try:
-            append_gui_log(f"[rebuild] affinity_graph missing; affinity_seg={bool(settings and settings.get('affinity_seg'))} cache={_SEGMENTER.has_cache}")
-        except Exception:
-            pass
-    points_payload = _SEGMENTER.get_points_payload()
-    return {
-        "mask": encoded,
-        "width": int(width),
-        "height": int(height),
-        "canRebuild": _SEGMENTER.has_cache,
-        "flowOverlay": flow_overlay,
-        "distanceOverlay": dist_overlay,
-        "nColorMask": encoded_ncolor,
-        "affinityGraph": affinity_graph,
-        "points": points_payload,
-    }
