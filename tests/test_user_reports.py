@@ -241,3 +241,26 @@ def test_imagej_files_and_their_byte_order_16(tmp_path):
     for labels in (explicit, lbl.astype(">u2")):
         assert np.array_equal(core.labels_to_flows([labels])[0][0] > 0, lbl > 0)
         _train(_model(), [img], [labels], n_epochs=1)
+
+
+def test_3d_masks_are_saved_without_the_tif_option_82(tmp_path):
+    """A 3D run with --save_png ended in an error after all the work, on Windows with a file name of ":"."""
+    import tifffile
+    from omnipose import io
+    masks = np.zeros((4, 32, 32), np.int32)
+    masks[1:3, 5:15, 5:15] = 1
+    folder = tmp_path / "with a space"
+    folder.mkdir()
+    io.save_masks([masks.astype(np.float32)], [masks], [[None] * 4], [str(folder / "a.tif")], png=True)
+    assert [p.name for p in folder.iterdir()] == ["a_cp_masks.tif"]
+    assert np.array_equal(tifffile.imread(folder / "a_cp_masks.tif"), masks)
+
+
+@pytest.mark.parametrize("shape", [(40, 50), (1, 40, 50), (40, 50, 3)])
+def test_3d_model_on_a_2d_image_says_so_116(shape):
+    """plant_omni is a 3D model. On a 2D picture it returned an empty result without a word."""
+    model = _model(dim=3)
+    with pytest.raises(ValueError, match="3D model"):
+        model.eval([np.random.default_rng(0).random(shape, np.float32)])
+    masks, _ = model.eval([np.random.default_rng(0).random((16, 40, 50), np.float32)])
+    assert masks[0].shape == (16, 40, 50)

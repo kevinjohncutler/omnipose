@@ -294,7 +294,7 @@ def save_masks(images, masks, flows, file_names, png=True, tif=False,
     - if save_ncolor, the N-color labels are saved to ``NAME_cp_ncolor_masks.png``
     - if save_flows, the RGB flow picture and the flow field are saved to ``NAME_flows.tif`` and ``NAME_dP.tif``
 
-    A suffix, if given, goes just before the extension. Only the tif option works for 3D data.
+    A suffix, if given, goes just before the extension. 3D masks and stacks are always saved as TIF.
 
     Parameters
     ----------
@@ -354,8 +354,8 @@ def save_masks(images, masks, flows, file_names, png=True, tif=False,
         if suffix[0]!='_':
             suffix = '_'+suffix
         
-    if masks.ndim > 2 and not tif:
-        raise ValueError('cannot save 3D outputs as PNG, use tif option instead')
+    if masks.ndim > 2 and png and not tif:
+        io_logger.warning('PNG files cannot hold 3D masks, saving TIF instead')
 #     base = os.path.splitext(file_names)[0]
     
     if savedir is None: 
