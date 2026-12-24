@@ -148,15 +148,13 @@ def test_eval_set_files_and_aics_branches(monkeypatch):
     assert img.shape[1] == 1
     assert len(inds) == 1
 
-    # BioImage branch: patch BioImage so isinstance check passes
+    # an object with the interface of bioio.BioImage
     class DummyBioImage:
         def __init__(self, *_args, **_kwargs):
             pass
 
         def get_image_data(self, *_args, **_kwargs):
             return np.zeros((16, 16), dtype=np.float32)
-
-    monkeypatch.setattr(eval_mod, "BioImage", DummyBioImage)
 
     aics_dataset = eval_mod.eval_set(
         DummyBioImage(),

@@ -17,6 +17,12 @@ def test_long_runs_compile(device, dim, monkeypatch):
     assert T._use_compile(m, True, 1) and not T._use_compile(m, False, 10 ** 6)
 
 
+def test_asking_for_it_where_it_cannot_run_trains_without_it(monkeypatch):
+    monkeypatch.setattr(fields, "_inductor_compiles_for", lambda d: False)
+    assert not T._use_compile(types.SimpleNamespace(device=torch.device("cuda"), dim=2), True, 1)
+    assert T._use_compile(types.SimpleNamespace(device=torch.device("mps"), dim=2), True, 1)
+
+
 def test_where_it_stays_off(monkeypatch):
     for device, dim, works in (("cpu", 2, True), ("cuda", 3, True), ("cuda", 2, False)):      # False: no Triton, or an old GPU
         monkeypatch.setattr(fields, "_inductor_compiles_for", lambda d: works)
