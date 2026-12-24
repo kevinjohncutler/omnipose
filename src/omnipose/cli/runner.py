@@ -11,6 +11,7 @@ from .imports import *
 from .. import io, models, utils
 from ..gpu import seed_all, get_device
 from ..logger import TqdmToLogger
+from ..utils import Result
 from .parser import get_arg_parser
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,7 @@ def parse_gpus(value):
 
 
 def _resolve_channels(args):
-    if args.nchan == 2 and not args.all_channels:
+    if (args.nchan == 2 or args.chan or args.chan2) and not args.all_channels:
         return [args.chan, args.chan2]
     return None
 
@@ -59,24 +60,7 @@ def _resolve_model(args, device, norm_type: str):
             norm_type=norm_type,
         )
 
-    if args.pretrained_model is not None and not os.path.exists(args.pretrained_model):
-        logger.warning("Provided model path not found, defaulting to cyto model")
-        args.pretrained_model = "cyto"
-        return models.OmniModel(
-            gpu=args.use_gpu,
-            device=device,
-            model_type=args.pretrained_model,
-            use_torch=True,
-            omni=args.omni,
-            net_avg=False,
-            nclasses=args.nclasses,
-            logits=args.logits,
-            nsample=args.nsample,
-            nchan=args.nchan,
-            dim=args.dim,
-            norm_type=norm_type,
-        )
-
+    # a path, None for a new model, or the name of a model added with --add_model; anything else raises
     return models.OmniModel(
         gpu=args.use_gpu,
         device=device,
@@ -92,6 +76,19 @@ def _resolve_model(args, device, norm_type: str):
         dim=args.dim,
         norm_type=norm_type,
     )
+
+
+def _one_image(masks, flows):
+    """The result of one file for the savers, which take a single image: eval returns one entry per 2D image, so a stack
+    of images has one per plane."""
+    if len(flows) == 1:
+        return masks[0], flows[0]
+    out = {}
+    for k, axis in (("rgb", 0), ("dP", 1), ("dist", 0), ("p", 1)):
+        planes = [getattr(f, k) for f in flows]
+        same = all(p is not None and np.shape(p) == np.shape(planes[0]) for p in planes)
+        out[k] = np.stack(planes, axis=axis) if same and np.ndim(planes[0]) > axis else planes
+    return np.asarray(masks), Result(**out)
 
 
 def _run_evaluation(args) -> None:
@@ -141,6 +138,9 @@ def _run_evaluation(args) -> None:
             do_3D=args.do_3D,
             net_avg=(not args.fast_mode and not args.no_net_avg),
             augment=False,
+            tile=getattr(args, "tile", False),
+            bsize=getattr(args, "bsize", None) or 224,
+            stitch_threshold=getattr(args, "stitch_threshold", 0.0),
             resample=(not args.no_resample and not args.fast_mode),
             flow_threshold=args.flow_threshold,
             mask_threshold=args.mask_threshold,
@@ -164,8 +164,7 @@ def _run_evaluation(args) -> None:
             transparency=args.transparency,
             model_loaded=True,
         )
-        if len(flows) == 1:     # eval returns one entry per image, the savers below take a single image
-            masks, flows = masks[0], flows[0]
+        masks, flows = _one_image(masks, flows)
 
         if args.exclude_on_edges:
             masks = utils.clean_boundary(
@@ -247,6 +246,7 @@ def _run_training(args) -> None:
         channels=None,
         channel_axis=args.channel_axis,
         save_path=save_path,
+        netstr=getattr(args, "model_name_out", None),
         save_every=args.save_every,
         save_each=args.save_each,
         do_rescale=(args.diameter != 0),
@@ -254,6 +254,8 @@ def _run_training(args) -> None:
         batch_size=args.batch_size,
         num_workers=args.num_workers,
         min_train_masks=args.min_train_masks if args.logits else 0,
+        allow_blank_masks=getattr(args, "allow_blank_masks", False),
+        test_every=getattr(args, "test_every", 10),
         SGD=(not args.RAdam),
         tyx=args.tyx,
         timing=args.timing,
@@ -297,7 +299,11 @@ def main(argv: list[str] | None = None) -> None:
             torch.backends.cudnn.deterministic = True
             torch.backends.cudnn.benchmark = False
             torch.backends.cudnn.enabled = False
-    if args.train:
+    if args.add_model:
+        path = models.add_model(args.add_model)
+        name = os.path.basename(path)
+        logger.info("Model added: use it with --pretrained_model %s, OmniModel(model_type=%r), or in the viewer", name, name)
+    elif args.train:
         _run_training(args)
     else:
         _run_evaluation(args)

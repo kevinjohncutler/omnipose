@@ -13,10 +13,7 @@ This is a typical example of using an Omnipose model to segment a list of images
     from omnipose import models
     import skimage.io
     model = models.OmniModel(gpu=False, 
-                            model_type='bact_phase_omni', 
-                            nclasses=3, 
-                            nchan=2, 
-                            dim=2)
+                            model_type='bact_phase_omni')
 
     files = ['img0.tif', 'img1.tif']
     imgs = [skimage.io.imread(f) for f in files]
@@ -32,7 +29,7 @@ for a solid introduction.
 
 .. tip::
     Use :py:`pretrained_model=<path to model>` in place of :py:`model_type=<model name>` when you want to use a model that is not built-in. 
-    Always pass :py:`nclasses` with it (there is no default), and pass :py:`nchan` and :py:`dim` if they differ from 1 and 2 (see :ref:`pretrained-models`). 
+    The number of channels, classes, and dimensions is read from the file. 
 
 .. _channels:
 
@@ -40,7 +37,7 @@ for a solid introduction.
 --------------------
 
 This setting is for models with two channels (``nchan=2``), which is every model in :ref:`this table <pretrained-models>` except ``plant_omni`` and ``bact_phase_affinity``. 
-For one-channel models (those two, and any model you train with the default ``nchan=1``), leave it at ``channels=None``. Passing ``[0,0]`` makes a two-channel input, which a one-channel model cannot run. 
+For one-channel models (those two, and any model you train with the default ``nchan=1``), leave it at ``channels=None``. With ``channels`` set, a one-channel model gets the first channel you choose (or grayscale, for ``[0,0]``). 
 
 Use ``channels = [0,0]`` for mono-channel images or multi-channel images that you would like converted to grayscale prior to segmentation. 
 ``[0,0]`` is what we used to train and evaluate our ``bact_phase_omni``, ``bact_fluor_omni``, ``worm_omni``, and ``worm_high_res_omni`` models. 

@@ -24,10 +24,13 @@ pixels to rescale them to the model's 30 px):
 
 .. code-block:: bash
 
-    omnipose --dir <img_dir> --pretrained_model cyto --nchan 2 --chan 2 --chan2 3 --save_png
+    omnipose --dir <img_dir> --pretrained_model cyto --chan 2 --chan2 3 --save_png
 
-The CLI only applies ``--chan`` and ``--chan2`` when you also pass ``--nchan 2``
-(and not ``--all_channels``).
+``--chan`` and ``--chan2`` are ignored with ``--all_channels``.
+
+Images or volumes that do not fit in the GPU memory can be run in overlapping
+tiles with ``--tile``. ``--bsize`` sets the tile size: the default of 224 pixels
+is meant for 2D, so use a smaller one, such as ``--bsize 96``, in 3D.
 
 
 To do the same segmentation as in
