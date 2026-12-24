@@ -224,6 +224,16 @@ def test_cli_stack_color_and_blank_images_61_75(tmp_path):
     assert (d / "color_cp_output.png").is_file()
 
 
+def test_cli_asks_for_a_model(tmp_path):
+    """Without a model, the command line ran an untrained network and saved its output as masks."""
+    img, _ = _cells()
+    io.imwrite(str(tmp_path / "a.tif"), img)
+    for extra in ([], ["--pretrained_model", "None"]):
+        with pytest.raises(SystemExit, match="--pretrained_model"):
+            runner.main(["--dir", str(tmp_path), "--save_tif", *extra])
+    assert [f.name for f in tmp_path.iterdir()] == ["a.tif"]
+
+
 def test_imagej_files_and_their_byte_order_16(tmp_path):
     """ImageJ, Fiji, and QuPath write big-endian TIFF files, and tifffile returns their labels with an explicit byte order."""
     import tifffile
