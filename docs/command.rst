@@ -30,7 +30,9 @@ pixels to rescale them to the model's 30 px):
 
 Images or volumes that do not fit in the GPU memory can be run in overlapping
 tiles with ``--tile``. ``--bsize`` sets the tile size: the default of 224 pixels
-is meant for 2D, so use a smaller one, such as ``--bsize 96``, in 3D.
+is meant for 2D, so use a smaller one, such as ``--bsize 96``, in 3D. The network
+runs 8 tiles at once by default. If memory still runs out, lower that with ``--batch_size``:
+with ``--tile --bsize 96 --batch_size 1``, a volume of 162 x 207 x 443 voxels needs about 6 GB.
 
 
 To do the same segmentation as in
