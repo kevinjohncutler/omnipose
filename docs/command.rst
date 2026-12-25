@@ -69,7 +69,7 @@ up a lot of space).
 I use ``--save_png`` when I want a whole folder of easy-to-visualize segmentation
 results (the four-panel plots) and ``--save_flows`` when I want to debug them. These are also nice to have
 for making GIFs of cell growth, for example. ``--save_ncolor`` is handy
-for exporting :doc:`ncolor` masks that are easier to edit by hand -
+for exporting :doc:`ncolor` masks (made with the `ncolor`_ package) that are easier to edit by hand -
 but it is the 1-channel version, no RGB colormap applied (which is what
 you want for editing in Photoshop).
 
