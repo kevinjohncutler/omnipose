@@ -83,6 +83,10 @@ omnipose = "omnipose.__main__:main"
 omnipose-loss-server = "omnipose.cli.loss_server:main"
 omnipose-sweep-report = "omnipose.cli.sweep_report:main"
 
+# the command that the pinned app (macOS), shortcut (Windows), and desktop entry (Linux) start; see omnipose.gui.main
+[project.gui-scripts]
+omnipose-gui = "omnipose.gui:main"
+
 [project.entry-points."ocdkit.plugins"]
 omnipose = "omnipose.gui:plugin"
 
