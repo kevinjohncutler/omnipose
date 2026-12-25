@@ -530,7 +530,7 @@ class EqOutput(nn.Module):
 # ----------------------------------------------------------------------------------------------------------------
 
 def eq_features(nbase, G, eq_width='same-channels'):
-    """Features per level: about nbase[i] * width / |G|, so 'same-channels' keeps UnetND's channel counts."""
+    """Features per level: about ``nbase[i] * width / |G|``, so 'same-channels' keeps UnetND's channel counts."""
     mult = WIDTHS.get(eq_width, None) if isinstance(eq_width, str) else float(eq_width)
     if mult is None:
         if eq_width == 'same-params':

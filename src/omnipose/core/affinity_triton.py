@@ -181,7 +181,7 @@ def _kernels_for(t):
 
 
 def compute_affinity(clabels: torch.Tensor, seam, link_matrix=None, want_boundary=False, block=512):
-    """(3^D, *spatial) bool affinity of ``clabels`` (and its (*spatial) boundary if want_boundary).
+    """``(3^D, *spatial)`` bool affinity of ``clabels`` (and its ``(*spatial)`` boundary if want_boundary).
     ``seam`` is seam_spec()'s result; ``link_matrix`` a (M+1, M+1) bool tensor or None."""
     kind, val = seam
     cl = clabels.contiguous()

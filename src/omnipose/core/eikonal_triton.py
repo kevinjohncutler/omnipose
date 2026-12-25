@@ -78,7 +78,7 @@ def _seam_period(n0, seam_ends, seam_starts):
 
 
 def pack_affinity(affinity: torch.Tensor) -> torch.Tensor:
-    """(3^D, *spatial) bool -> (*spatial) int32, bit k set where connected along step k."""
+    """``(3^D, *spatial)`` bool -> ``(*spatial)`` int32, bit k set where connected along step k."""
     n = affinity.shape[0]
     w = (torch.ones(n, dtype=torch.int32, device=affinity.device) << torch.arange(n, device=affinity.device,
                                                                                  dtype=torch.int32))
@@ -539,7 +539,7 @@ def _grad_constants(nd):
 
 
 def gradient(T: torch.Tensor, affinity: torch.Tensor, seam_ends=(), seam_starts=(), block=256):
-    """fields._gradient_grid on the standard kernel_setup steps: (nd, *spatial) flow from the distance field."""
+    """fields._gradient_grid on the standard kernel_setup steps: ``(nd, *spatial)`` flow from the distance field."""
     nd = T.dim()
     L = _seam_period(T.shape[0], seam_ends, seam_starts)
     T = T.contiguous()
