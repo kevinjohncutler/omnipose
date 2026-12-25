@@ -70,7 +70,7 @@ so pass the diameter you used for ``diams`` (a number, or one value per image).
 The GUI does not export masks to PNG yet, so use the command line or a notebook. (If you open a 3D volume together with its mask file, 
 your edits to the masks are saved next to that file with ``_edited`` added to its name, as standard 1,...,N labels.) 
 
-To save masks (and other plots in PNG) using the command line, add the flag :bash:`--save_png`. If you want the N-color versions saved, use :bash:`--save_ncolor`. 
+To save masks (and other plots in PNG) using the command line, add the flag :bash:`--save_png`. If you want the N-color versions saved (see :doc:`ncolor` and the `ncolor`_ package), use :bash:`--save_ncolor`. 
 
 In a notebook, use:
 
