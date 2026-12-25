@@ -30,9 +30,15 @@ FLAGS = ["--pretrained_model", "bact_phase_omni", "--omni", "--use_gpu", "--save
 
 
 def environment(home):
+    """An empty home folder and little else, but with the folders that every Windows account has."""
+    windows = {}
+    if os.name == "nt":
+        windows = {"LOCALAPPDATA": str(home / "AppData" / "Local"), "APPDATA": str(home / "AppData" / "Roaming")}
+        for folder in windows.values():
+            os.makedirs(folder, exist_ok=True)
     keep = {k: os.environ[k] for k in ("TMPDIR", "SYSTEMROOT", "TEMP", "TMP") if k in os.environ}
     path = os.environ["PATH"] if os.name == "nt" else "/usr/bin:/bin"
-    return {**keep, "HOME": str(home), "USERPROFILE": str(home), "PATH": path}
+    return {**keep, **windows, "HOME": str(home), "USERPROFILE": str(home), "PATH": path}
 
 
 def command_line(name, command, work):
@@ -42,7 +48,11 @@ def command_line(name, command, work):
     for f in IMAGES:
         shutil.copy(SAMPLES / f, images)
     start = time.time()
-    p = subprocess.run([*command, "--dir", str(images), *FLAGS], env=environment(home), capture_output=True, text=True)
+    try:
+        p = subprocess.run([*command, "--dir", str(images), *FLAGS], env=environment(home), capture_output=True, text=True,
+                           timeout=300)
+    except subprocess.TimeoutExpired as e:
+        raise SystemExit(f"{name}: not done after {e.timeout} s\n{(e.stdout or b'')[-3000:]}\n{(e.stderr or b'')[-3000:]}")
     if p.returncode:
         raise SystemExit(f"{name}: exit {p.returncode}\n{(p.stdout + p.stderr)[-3000:]}")
     print(f"{name}: segmented {len(IMAGES)} images in {time.time() - start:.0f} s, model download included")

@@ -5,6 +5,7 @@ from the bundle, no code reloading, and none of the wrapper app that ocdkit make
 import multiprocessing
 import os
 import sys
+import traceback
 from pathlib import Path
 
 
@@ -21,11 +22,18 @@ def main():
         cache = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Omnipose" / "Cache"
     else:
         cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "omnipose"
+    if sys.stdout is None or sys.stderr is None:   # a windowed program on Windows has no output, and printing would fail
+        cache.mkdir(parents=True, exist_ok=True)
+        log = open(cache / "omnipose.log", "w", encoding="utf-8", errors="replace", buffering=1)
+        sys.stdout = sys.stdout or log
+        sys.stderr = sys.stderr or log
     os.environ.setdefault("NUMBA_CACHE_DIR", str(cache / "numba"))
     os.environ.setdefault("MPLCONFIGDIR", str(cache / "matplotlib"))
 
-    if sys.platform == "darwin":
-        from ocdkit.desktop import pinning
+    from ocdkit.desktop import pinning
+    if sys.platform == "win32":
+        pinning._build_wrapper_exe = pinning._create_windows_shortcut = lambda app: None
+    elif sys.platform == "darwin":
         pinning.setup_platform = lambda app: None
         pinning.relaunch_via_bundle = lambda app: None
         # setting the icon from code replaces the Dock's own rendering of the bundle icon with a flat picture
@@ -39,4 +47,12 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    has_output = sys.stderr is not None
+    try:
+        main()
+    except Exception:
+        # PyInstaller shows an error window and waits for a click, which blocks a script that runs the app's command line
+        if sys.platform != "win32" or not has_output:
+            raise
+        traceback.print_exc()
+        sys.exit(1)

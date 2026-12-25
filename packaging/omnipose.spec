@@ -1,5 +1,7 @@
-# PyInstaller recipe for the standalone Omnipose app. Run it with packaging/build_mac.sh.
+# PyInstaller recipe for the standalone Omnipose app. Run it with packaging/build_mac.sh or build_win.ps1.
+import importlib.util
 import os
+import struct
 import sys
 from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metadata
 
@@ -11,6 +13,8 @@ datas, binaries, hidden = [], [], []
 # packages that read their own source or web files, or load modules by name at run time
 for pkg in ("omnipose", "ocdkit", "ncolor", "ndbscan", "ndtorch", "opencodecs", "imagecodecs", "cmap", "torchvf",
             "torchvision", "mgen"):
+    if importlib.util.find_spec(pkg) is None:
+        continue   # ndtorch is optional
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b
@@ -28,12 +32,25 @@ a = Analysis(
     excludes=["cv2", "jedi", "IPython", "ipywidgets", "notebook", "jupyter", "pytest", "tkinter", "PyQt5", "PyQt6",
               "PySide6", "tensorboard", "omnipose.experimental"],
 )
+icon = os.environ.get("OMNIPOSE_ICNS")
+if sys.platform == "win32":
+    # an .ico file is a short header in front of a PNG of at most 256 x 256 pixels
+    import imagecodecs
+    import numpy as np
+    from skimage.transform import resize
+    with open(os.path.join(ROOT, "src", "omnipose", "gui", "icon.png"), "rb") as f:
+        rgba = resize(imagecodecs.png_decode(f.read()), (256, 256), anti_aliasing=True)
+    png = imagecodecs.png_encode((rgba * 255).round().astype(np.uint8))
+    icon = os.path.join(workpath, "omnipose.ico")
+    os.makedirs(workpath, exist_ok=True)
+    with open(icon, "wb") as f:
+        f.write(struct.pack("<HHHBBBBHHII", 0, 1, 1, 0, 0, 0, 0, 1, 32, len(png), 22) + png)
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, exclude_binaries=True, name=NAME, console=False, upx=False)
+exe = EXE(pyz, a.scripts, exclude_binaries=True, name=NAME, console=False, upx=False, icon=icon)
 coll = COLLECT(exe, a.binaries, a.datas, name=NAME, upx=False)
 if sys.platform == "darwin":
     app = BUNDLE(
-        coll, name=f"{NAME}.app", icon=os.environ.get("OMNIPOSE_ICNS"), version=__version__,
+        coll, name=f"{NAME}.app", icon=icon, version=__version__,
         # the id that omnipose.gui gives its wrapper app, so both count as the same program
         bundle_identifier="com.omnipose.viewer",
         info_plist={
