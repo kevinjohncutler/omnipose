@@ -665,7 +665,7 @@ def redecide(Rp: torch.Tensor, yp: torch.Tensor, xp: torch.Tensor, K: int, round
     """Second half of the interpolation, on the output grid and for the whole batch.
 
     Every pixel that is still a spur (a foreground pixel with fewer than 2 face connections) or a notch (a background
-    pixel with ``notch`` or more foreground neighbors) after the vote is decided again from its neighbors.
+    pixel with ``notch`` or more foreground neighbors) after the vote is decided again from its neighbors::
 
         spur, background neighbors >= neighbors of other cells   deleted
         spur, otherwise                                          takes the source pixel of one of its face neighbors: the
@@ -792,7 +792,7 @@ def block_rule(Rp: torch.Tensor, yp: torch.Tensor, xp: torch.Tensor, K: int, cou
     """The warped graph, built from solid blocks only. No iteration; the result provably has no spur.
 
     A 2 x 2 block of output pixels is SOLID when its four source pixels are foreground and mutually connected in the source
-    graph (all six connections). The output keeps exactly the pixels that lie in a solid block:
+    graph (all six connections). The output keeps exactly the pixels that lie in a solid block::
 
         keep    a pixel that lies in at least one solid block
         join    a foreground pixel that lies in none, but sits in the corner of three kept, mutually connected pixels,

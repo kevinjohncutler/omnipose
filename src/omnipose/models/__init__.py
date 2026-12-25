@@ -89,8 +89,8 @@ class OmniModel:
         1 to 4 spatial dims), or ``'auto'``.
 
     eq_width : str or float, default 'same-channels'
-        eq-unet width: ``'same-channels'`` (UnetND's channel counts, about |G| times fewer parameters), ``'between'``
-        (2x the channels), ``'same-params'`` (sqrt(|G|) times the channels), or a channel multiplier.
+        eq-unet width: ``'same-channels'`` (UnetND's channel counts, about ``|G|`` times fewer parameters), ``'between'``
+        (2x the channels), ``'same-params'`` (``sqrt(|G|)`` times the channels), or a channel multiplier.
     """
     
     def __init__(self, gpu=False, pretrained_model=False,

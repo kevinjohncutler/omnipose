@@ -215,7 +215,7 @@ def steps_batch(p, dP, niter, omni=True, suppress=True, interp=True,
                 calc_trace=False, calc_bd=False, verbose=False, dist=None, min_depth=0):
     """Euler integration of pixel locations p subject to flow dP for niter steps in N dimensions.
 
-    With suppress, dist (B, *spatial), and min_depth > 0, pixels move at least one pixel per (undamped) step until
+    With suppress, dist ``(B, *spatial)``, and min_depth > 0, pixels move at least one pixel per (undamped) step until
     the predicted distance to the cell edge at their position reaches min_depth (see _depth_steps)."""
     align_corners = True
 
