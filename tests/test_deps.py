@@ -1,4 +1,5 @@
 from __future__ import annotations
+import ast
 import importlib
 import inspect
 import pkgutil
@@ -144,3 +145,32 @@ def test_used_requirement(pkg: str) -> None:
 @pytest.mark.xfail(reason="unused requirements are not fatal")
 def test_unused_requirement(pkg: str) -> None:
     pass
+
+
+def _ocdkit_imports():
+    """{module: names} of every ocdkit import in the package, also those inside functions."""
+    found = {}
+    for path in pathlib.Path(omnipose.__file__).parent.rglob("[!.]*.py"):      # not the "._" files macOS leaves on network drives
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom) and not node.level and node.module.split(".")[0] == "ocdkit":
+                found.setdefault(node.module, set()).update(a.name for a in node.names)
+            elif isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name.split(".")[0] == "ocdkit":
+                        found.setdefault(a.name, set())
+    return found
+
+
+@pytest.mark.parametrize("module, names", sorted((m, sorted(n)) for m, n in _ocdkit_imports().items()))
+def test_installed_ocdkit_has_what_we_import(module, names):
+    """An import inside a function can hide a missing ocdkit feature: 2D training fell back to a slow path with only a
+    warning, because the released ocdkit had no ocdkit.noise. If this fails, ocdkit needs a release and a new minimum version."""
+    try:
+        mod = importlib.import_module(module)
+    except ModuleNotFoundError as exc:
+        if exc.name.split(".")[0] != "ocdkit":
+            pytest.skip(f"optional dependency {exc.name} is not installed")
+        raise
+    for name in names:
+        if name != "*" and not hasattr(mod, name):
+            importlib.import_module(f"{module}.{name}")

@@ -1,5 +1,6 @@
-"""Axis tracking helper (local). Generic axis manipulation lives in ocdkit.array
-and is re-exported through ``transforms/imports.py``.
+"""Axis tracking helper.
+
+Generic axis manipulation lives in ocdkit.array and is re-exported through ``transforms/imports.py``.
 """
 
 from .imports import *

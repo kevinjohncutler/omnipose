@@ -11,11 +11,11 @@
 .. warning::
    If you previously installed Omnipose, please run
 
-   .. code-block::
+   .. code-block:: bash
    
       pip uninstall omnipose && pip cache remove omnipose
 
-   to prevent version conflicts. See :ref:`project structure <project-structure>` for more details. 
+   to prevent version conflicts.
 
 :header-2:`Python compatibility`
 --------------------------------
@@ -44,20 +44,20 @@
 ------------------------------------
 
 To maintain compatibility with Cellpose, the pretrained Omnipose models are also downloaded to ``$HOME/.cellpose/models/``.
-This path on linux is ``/home/USERNAME/.cellpose/``, on macOS ``/Users/USERNAME/.cellpose/``, and on Windows
+This path on Linux is ``/home/USERNAME/.cellpose/models/``, on macOS ``/Users/USERNAME/.cellpose/models/``, and on Windows
 ``C:\Users\USERNAME\.cellpose\models\``. These models are downloaded the first time you 
 try to use them, either on the command line, in the GUI, or in a notebook.
 
 If you would like to download the models to a different directory
 and are using the command line or the GUI, 
-you will need to always set the environment variable ``CELLPOSE_LOCAL_MODELS_PATH`` before you run ``python -m omnipose ...``
+you will need to always set the environment variable ``CELLPOSE_LOCAL_MODELS_PATH`` before you run ``omnipose ...``
 (thanks Chris Roat for implementing this!).
 
-To set the environment variable in the command line/Anaconda prompt on windows run the following command modified for your path:
-``set CELLPOSE_LOCAL_MODELS_PATH=C:/PATH_FOR_MODELS/``. To set the environment variable in the command line on 
-linux, run ``export CELLPOSE_LOCAL_MODELS_PATH=/PATH_FOR_MODELS/``.
+To set the environment variable, run one of these commands modified for your path. In the Windows Command Prompt or Anaconda Prompt: 
+``set CELLPOSE_LOCAL_MODELS_PATH=C:/PATH_FOR_MODELS/``. In PowerShell: ``$env:CELLPOSE_LOCAL_MODELS_PATH = "C:/PATH_FOR_MODELS/"``. 
+On Linux or macOS: ``export CELLPOSE_LOCAL_MODELS_PATH=/PATH_FOR_MODELS/``.
 
-To set this environment variable when running Omnipose in a jupyter notebook, run 
+To set this environment variable when running Omnipose in a Jupyter notebook, run 
 this code at the beginning of your notebook before you import Omnipose:
 
 ::
@@ -68,79 +68,29 @@ this code at the beginning of your notebook before you import Omnipose:
 :header-2:`Common issues`
 -------------------------
 
-If you receive the error: ``Illegal instruction (core dumped)``, then
-likely mxnet does not recognize your MKL version. Please uninstall and
-reinstall mxnet without mkl:
+If you use conda and have errors related to OpenMP and libiomp5, then try 
 
-::
-
-   pip uninstall mxnet-mkl
-   pip uninstall mxnet
-   pip install mxnet==1.4.0
-
-If you receive the error: ``No module named PyQt5.sip``, then try
-uninstalling and reinstalling pyqt5
-
-::
-
-   pip uninstall pyqt5 pyqt5-tools
-   pip install pyqt5 pyqt5-tools pyqt5.sip
-
-If you have errors related to OpenMP and libiomp5, then try 
-
-::
+.. code-block:: bash
 
    conda install nomkl
 
 If you receive an error associated with **matplotlib**, try upgrading
 it:
 
-::
+.. code-block:: bash
 
    pip install matplotlib --upgrade
 
-If you receive the error: ``ImportError: _arpack DLL load failed``, then try uninstalling and reinstalling scipy
-::
+If you receive the error: ``ImportError: _arpack DLL load failed``, then try uninstalling and reinstalling scipy:
+
+.. code-block:: bash
 
    pip uninstall scipy
    pip install scipy
 
-If you are having issues with the graphical interface, make sure you have **python 3.8.5** installed. Higher versions *should* also work. 
+If ``omnipose`` stops with ``ocdkit is required to launch the viewer`` or you are having other issues with the graphical interface, 
+make sure you installed the ``[gui]`` extras: run ``pip install -e ".[gui]"`` in the cloned folder (see above). 
+Omnipose 2 requires Python 3.11 or later.
 
-If you are on macOS Yosemite or earlier, PyQt does not work and you won't be able
-to use the GUI. More recent versions of macOS are fine. The software has been heavily tested on Windows 10 and
-Ubuntu 18.04, and less well tested on macOS. Please post an issue if
-you have installation problems.
-
-
-.. :header-2:`Dependencies`
-.. ------------------------
-
-.. Omnipose relies on the following packages (which are
-.. automatically installed with conda/pip if missing):
-
-.. -  `pytorch`_
-.. -  `pyqtgraph`_
-.. -  `PyQt6`_
-.. -  `numpy`_ (>=1.22.4)
-.. -  `numba`_
-.. -  `scipy`_
-.. -  `scikit-image`_
-.. -  `natsort`_
-.. -  `matplotlib`_
-.. -  sklearn_
-
-
-
-.. .. _pyqtgraph: http://pyqtgraph.org/
-.. .. _PyQt6: http://pyqt.sourceforge.net/Docs/PyQt6/
-.. .. _numpy: http://www.numpy.org/
-.. .. _numba: http://numba.pydata.org/numba-doc/latest/user/5minguide.html
-.. .. _scipy: https://www.scipy.org/
-.. .. _scikit-image: https://scikit-image.org/
-.. .. _natsort: https://natsort.readthedocs.io/en/master/
-.. .. _matplotlib: https://matplotlib.org/
-.. .. _sklearn: https://scikit-learn.org/stable/
-
-
-
+Continuous integration tests Omnipose on the latest Ubuntu, macOS, and Windows runners with Python 3.11 and 3.12.
+Please post an issue if you have installation problems.

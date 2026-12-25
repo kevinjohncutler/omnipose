@@ -1,5 +1,4 @@
-"""Command-line entry points: training/inference runner, argparse spec,
-loss-server SPA, and sweep-report aggregator."""
+"""Command-line entry points: the runner, its argument parser, the loss viewer, and the sweep report."""
 
 from ..pkg import enable_submodules
 

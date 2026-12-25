@@ -1,3 +1,4 @@
+"""Channel handling, axis order, and normalization of input images."""
 from __future__ import annotations
 
 import warnings
@@ -60,6 +61,8 @@ def convert_image(
             transforms_logger.critical("ERROR: two channels not specified")
             raise ValueError("ERROR: two channels not specified")
         x = reshape(x, channels=channels, channel_axis=channel_axis)
+        # reshape always makes two channels (segment, nucleus); a one-channel model takes the first
+        x = x[..., :nchan]
     else:
         if x.shape[-1] > nchan and x.ndim > dim:
             transforms_logger.warning(
@@ -128,8 +131,11 @@ def normalize_img(img, axis=-1, invert=False, omni=False):
     img = img.astype(np.float32)
     img = np.moveaxis(img, axis, 0)
     for k in range(img.shape[0]):
-        if np.percentile(img[k], 99) > np.percentile(img[k], 1) + 1e-3:
-            img[k] = normalize99(img[k], omni=omni)
+        # one partition for all four percentiles (the 1/99 test and normalize99's 0.01/99.99 limits)
+        # instead of three; the same order statistics and interpolation as separate calls
+        p1, p99, lo, hi = np.percentile(img[k], [1, 99, 0.01, 99.99])
+        if p99 > p1 + 1e-3:
+            img[k] = normalize99(img[k], contrast_limits=(lo, hi), omni=omni)
             if invert:
                 img[k] = -1 * img[k] + 1
     img = np.moveaxis(img, 0, axis)
@@ -153,6 +159,7 @@ def reshape_train_test(train_data, train_labels, test_data, test_labels, channel
         transforms_logger.critical(error_message)
         raise ValueError(error_message)
 
+    shapes = [np.shape(x) for x in train_data]  # as given, for the message below
     if not (test_data is not None and test_labels is not None and len(test_data) > 0 and len(test_data) == len(test_labels)):
         test_data = None
 
@@ -174,8 +181,16 @@ def reshape_train_test(train_data, train_labels, test_data, test_labels, channel
     if not run_test:
         test_data, test_labels = None, None
 
-    if not np.all([dta.shape[-dim:] == lbl.shape[-dim:] for dta, lbl in zip(train_data, train_labels)]):
-        error_message = "training data and labels are not the same shape, must be something wrong with preprocessing assumptions"
+    bad = [i for i, (dta, lbl) in enumerate(zip(train_data, train_labels)) if dta.shape[-dim:] != lbl.shape[-dim:]]
+    if bad:
+        i = bad[0]
+        shape, lbl_shape = shapes[i], train_labels[i].shape
+        error_message = (f"training images and labels are not the same shape: image {i} has shape {shape} and its labels "
+                         f"have shape {lbl_shape}.")
+        if len(shape) == dim + 1 and shape[:dim] == lbl_shape[-dim:]:
+            error_message += (f" Its channels come last: to train on all of them, use channel_axis=-1 and nchan={shape[-1]} "
+                              f"(command line: --nchan {shape[-1]} --channel_axis -1). "
+                              "To train on one channel, convert the images to grayscale.")
         transforms_logger.critical(error_message)
         raise ValueError(error_message)
 
@@ -191,10 +206,10 @@ def reshape_and_normalize_data(train_data, test_data=None, channels=None, channe
             if channels is None:
                 if channel_axis is not None:
                     data[i] = move_axis(data[i], axis=channel_axis, pos="first")
-                else:
+                elif data[i].ndim > dim and i == 0:
                     transforms_logger.warning(
-                        "No channel axis specified. Image shape is %s. Supply channel_axis if incorrect.",
-                        data[i].shape,
+                        "No channel axis specified. The first image has shape %s, read as channels first. "
+                        "Supply channel_axis if incorrect.", data[i].shape,
                     )
 
             if channels is not None:

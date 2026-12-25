@@ -1,3 +1,4 @@
+"""Tiling of images for the network and averaging of the tiled output."""
 import itertools
 import math
 
@@ -23,9 +24,9 @@ def pad_image_ND(img0, div=16, extra=1, dim=2):
  
 
 def get_flip(idx):
-    """
-    ND slices for flipping arrays along particular axes 
-    based on the tile indices. Used in augment_tiles_ND()
+    """ND slices for flipping arrays along particular axes.
+
+    The axes come from the tile indices. Used in augment_tiles_ND()
     and unaugment_tiles_ND(). 
     """
     return tuple([slice(None,None,None) if i%2 else 
@@ -51,14 +52,17 @@ def unaugment_tiles_ND(y, inds, unet=False):
 
     Parameters
     ----------
-    y : float32
+    y : ND array, float32
         Array of shape ``(ntiles, nchan, *DIMS)``.
-    unet : bool (optional, False)
+    inds : list of tuple
+        Tile indices along each axis, as returned by make_tiles_ND.
+    unet : bool, default False
         Whether output is from a plain U-Net (no flow unflipping needed).
 
     Returns
     -------
-    y : float32
+    y : ND array, float32
+        the tiles in their original orientation
     """
     module = get_module(y)
     dim = len(inds[0])
@@ -71,26 +75,22 @@ def unaugment_tiles_ND(y, inds, unet=False):
     return y
 
 def average_tiles_ND(y,subs,shape):
-    """ average results of network over tiles
+    """Average results of network over tiles.
 
     Parameters
-    -------------
-
-    y: float, [ntiles x nclasses x bsize x bsize]
-        network output for each tile
-
+    ----------
+    y : ND array, float
+        network output for each tile, [ntiles x nclasses x bsize x bsize]
     subs : list
-        list of slices for each subtile 
-
-    shape : int, list or tuple
+        list of slices for each subtile
+    shape : tuple of int
         shape of pre-tiled image (may be larger than original image if
         image size is less than bsize)
 
     Returns
-    -------------
-
-    yf: float32, [nclasses x Ly x Lx]
-        network output averaged over tiles
+    -------
+    yf : ND array, float32
+        network output averaged over tiles, [nclasses x Ly x Lx]
     """
     module = get_module(y)
     is_torch = module.__name__ == 'torch'
@@ -114,39 +114,40 @@ def average_tiles_ND(y,subs,shape):
 
 def make_tiles_ND(imgi, bsize=224, augment=False, tile_overlap=0.1, 
                   normalize=True, return_tiles=True):
-    """ make tiles of image to run at test-time
+    """Make tiles of image to run at test-time.
 
-    if augmented, tiles are flipped and tile_overlap=2.
-        * original
-        * flipped vertically
-        * flipped horizontally
-        * flipped vertically and horizontally
+    If augmented, tiles overlap by half and are flipped:
+
+    - original
+    - flipped vertically
+    - flipped horizontally
+    - flipped vertically and horizontally
 
     Parameters
     ----------
-    imgi : float32
+    imgi : ND array, float32
         array that's nchan x Ly x Lx
-
-    bsize : float (optional, default 224)
+    bsize : int, default 224
         size of tiles
-
-    augment : bool (optional, default False)
-        flip tiles and set tile_overlap=2.
-
-    tile_overlap: float (optional, default 0.1)
-        fraction of overlap of tiles
+    augment : bool, default False
+        flip tiles and overlap them by half (NumPy arrays only)
+    tile_overlap : float, default 0.1
+        fraction of overlap of tiles, limited to 0.05 to 0.5; not used with augment
+    normalize : bool, default True
+        normalize the tiles to their 0.01 and 99.99 percentiles; not used with augment
+    return_tiles : bool, default True
+        if False, IMG is None; not used with augment
 
     Returns
     -------
-    IMG : float32
-        tensor of shape ntiles,nchan,bsize,bsize
-
+    IMG : ND array, float32
+        tiles of shape ntiles,nchan,bsize,bsize
     subs : list
         list of slices for each subtile
-
     shape : tuple
-        shape of original image
-
+        shape of the tiled image (padded to at least bsize with augment)
+    inds : list of tuple
+        tile indices along each axis with augment, otherwise empty
     """
     module = get_module(imgi)
     nchan = imgi.shape[0]
@@ -181,11 +182,10 @@ def make_tiles_ND(imgi, bsize=224, augment=False, tile_overlap=0.1,
         if return_tiles:
             IMG = module.stack([imgi[(Ellipsis,)+slc] for slc in subs])
             if normalize:
-                omnipose_logger.info('[Tile] Now normalizing each tile separately.')
+                omnipose_logger.debug('[Tile] Now normalizing each tile separately.')  # per call, so once per slice in 3D
                 IMG = normalize99(IMG,dim=0)
             else:
-                omnipose_logger.info('[Tile] Rescaling stack as a whole.')
-                IMG = rescale(IMG) # why not use percentile?
+                pass  # caller already normalized; a min-max rescale per call is not a no-op
         else:
             IMG = None
                 

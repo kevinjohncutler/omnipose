@@ -51,31 +51,10 @@ def test_resolve_model_builtin(monkeypatch):
     assert calls["model_type"] == "cyto"
 
 
-def test_resolve_model_missing_path(monkeypatch):
-    calls = {}
-
-    class DummyModel:
-        def __init__(self, **kwargs):
-            calls.update(kwargs)
-
-    monkeypatch.setattr(runner.models, "MODEL_NAMES", [])
-    monkeypatch.setattr(runner.models, "OmniModel", DummyModel)
-    monkeypatch.setattr(runner.os.path, "exists", lambda _: False)
-
-    args = types.SimpleNamespace(
-        pretrained_model="missing",
-        omni=False,
-        use_gpu=False,
-        fast_mode=True,
-        no_net_avg=False,
-        nclasses=2,
-        logits=False,
-        nsample=4,
-        nchan=1,
-        dim=2,
-    )
-    runner._resolve_model(args, device="cpu", norm_type="batch")
-    assert calls["model_type"] == "cyto"
+def test_resolve_model_missing_path():
+    args = runner.get_arg_parser().parse_args(["--dir", ".", "--pretrained_model", "missing"])
+    with pytest.raises(FileNotFoundError, match="no model file at 'missing'"):
+        runner._resolve_model(args, device=None, norm_type="batch")
 
 
 def test_run_evaluation_no_images(monkeypatch):
@@ -112,6 +91,8 @@ def test_run_evaluation_no_images(monkeypatch):
         flow_threshold=0.4,
         mask_threshold=0,
         niter=None,
+        min_depth=1.5,
+        connectivity=None,
         diam_threshold=12,
         invert=False,
         batch_size=1,
@@ -143,8 +124,8 @@ def test_run_evaluation_saves(monkeypatch):
         diam_mean = 30
 
         def eval(self, *a, **k):
-            masks = np.zeros((8, 8), dtype=np.int32)
-            flows = [np.zeros((2, 8, 8), dtype=np.float32)]
+            masks = np.zeros((1, 8, 8), dtype=np.int32)      # one entry per image, like the real eval
+            flows = [[np.zeros((8, 8, 3), dtype=np.uint8), np.zeros((2, 8, 8), dtype=np.float32)]]
             return masks, flows
 
     monkeypatch.setattr(runner.models, "assign_device", lambda *a, **k: ("cpu", False))
@@ -188,6 +169,8 @@ def test_run_evaluation_saves(monkeypatch):
         flow_threshold=0.4,
         mask_threshold=0,
         niter=None,
+        min_depth=1.5,
+        connectivity=None,
         diam_threshold=12,
         invert=False,
         batch_size=1,
@@ -221,8 +204,8 @@ def test_run_evaluation_with_diameter(monkeypatch, diameter):
 
         def eval(self, *a, **k):
             called["diameter"] = k.get("diameter")
-            masks = np.zeros((8, 8), dtype=np.int32)
-            flows = [np.zeros((2, 8, 8), dtype=np.float32)]
+            masks = np.zeros((1, 8, 8), dtype=np.int32)      # one entry per image, like the real eval
+            flows = [[np.zeros((8, 8, 3), dtype=np.uint8), np.zeros((2, 8, 8), dtype=np.float32)]]
             return masks, flows
 
     monkeypatch.setattr(runner.models, "assign_device", lambda *a, **k: ("cpu", False))
@@ -264,6 +247,8 @@ def test_run_evaluation_with_diameter(monkeypatch, diameter):
         flow_threshold=0.4,
         mask_threshold=0,
         niter=None,
+        min_depth=1.5,
+        connectivity=None,
         diam_threshold=12,
         invert=False,
         batch_size=1,
@@ -344,7 +329,24 @@ def test_run_training_batches(monkeypatch):
     assert args.batch_size == 2
 
 
-def test_main_calls_training(monkeypatch):
+@pytest.fixture
+def restore_torch_globals():
+    """runner.main(--seed/--deterministic) sets process-wide torch flags (deterministic algorithms,
+    anomaly detection, cuDNN off); put them back so later tests in the session (CUDA graph capture,
+    which fails under anomaly detection) see the defaults."""
+    import torch
+    saved = (torch.are_deterministic_algorithms_enabled(),
+             torch.is_deterministic_algorithms_warn_only_enabled(),
+             torch.is_anomaly_enabled(),
+             torch.backends.cudnn.enabled, torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark)
+    yield
+    torch.use_deterministic_algorithms(saved[0], warn_only=saved[1])
+    torch.autograd.set_detect_anomaly(saved[2])
+    (torch.backends.cudnn.enabled, torch.backends.cudnn.deterministic,
+     torch.backends.cudnn.benchmark) = saved[3:]
+
+
+def test_main_calls_training(monkeypatch, restore_torch_globals):
     called = {}
 
     def _train(args):

@@ -40,7 +40,9 @@ def _lock_cuda_precision(device):
 
     if hasattr(torch, 'set_float32_matmul_precision'):
         try:
-            torch.set_float32_matmul_precision('high')
+            # "highest" is full float32. "high" means TF32 (10-bit mantissa) and would switch the flag above back on: that
+            # displaced the sampling points of the GPU augmentation by up to 0.06 px on RTX 30 series and newer.
+            torch.set_float32_matmul_precision('highest')
         except Exception:
             pass
 

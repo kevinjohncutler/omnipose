@@ -1,11 +1,11 @@
-# Affinity Graph Ordering (Omnirefactor vs. William)
+# Affinity Graph Ordering (Omnipose vs. William)
 
-This note summarizes the ordering differences between Omnirefactor’s affinity-graph layout and William’s bitfield layout, and suggests how to interoperate.
+This note summarizes the ordering differences between Omnipose’s affinity-graph layout and William’s bitfield layout, and suggests how to interoperate.
 
-## Omnirefactor ordering (internal)
+## Omnipose ordering (internal)
 
 - **Purpose:** Simple, stable ordering for direct array use (not bit-packed).
-- **Construction:** Uses `get_steps(dim)` → cartesian product of `[-1, 0, 1]` per axis.
+- **Construction:** `kernel_setup(dim)` builds `steps` as the cartesian product of `[-1, 0, 1]` per axis.
 - **Ordering:** **Lexicographic** order (row-major) by axis.
 - **Center index:** Always `idx = (3**dim)//2`.
 - **Opposites:** Step at index `i` has its opposite at index `-(i+1)`.
@@ -47,9 +47,9 @@ Key property: **corners → edges → faces**, with **faces in lowest bits**.
 
 ## Compatibility: mapping between orders (2D)
 
-William order (excluding center) vs. Omnirefactor index:
+William order (excluding center) vs. Omnipose index:
 
-| William | Direction | Omnirefactor index |
+| William | Direction | Omnipose index |
 |--------:|-----------|--------------------:|
 | 0 | -x -y | 0 |
 | 1 | +x -y | 2 |
@@ -70,7 +70,7 @@ steps[[0, 2, 6, 8, 1, 7, 3, 5]]
 
 ## Recommendation
 
-- **Keep Omnirefactor’s ordering for internal computation** (simple, stable, symmetric).
+- **Keep Omnipose’s ordering for internal computation** (simple, stable, symmetric).
 - **Add a lightweight reorder function** when interchanging with bitfield formats.
 
 This avoids breaking existing code while preserving William’s compact bitfield layout.
@@ -79,6 +79,6 @@ This avoids breaking existing code while preserving William’s compact bitfield
 
 ## References in code
 
-- Ordering is defined by `utils/neighbor.py:get_steps()` and `kernel_setup(dim)`.
+- Ordering is defined by `kernel_setup(dim)` in `ocdkit.array.spatial` (re-exported as `omnipose.utils.kernel_setup`).
 - `steps` is a cartesian product of `[-1,0,1]` with lexicographic ordering.
 - The center index is always `3**dim // 2`.

@@ -1,3 +1,4 @@
+"""Read and write label link files."""
 from .imports import *
 
         
@@ -29,18 +30,16 @@ def load_links(filename):
         return set()
 
 def write_links(savedir,basename,links):
-    """
-    Write label link file. See load_links() for its output format. 
-    
+    """Write label link file. See load_links() for its format.
+
     Parameters
     ----------
-    savedir: string
+    savedir : str
         directory in which to save
-    basename: string
-        file name base to which _links.txt is appended. 
-    links: set
+    basename : str
+        file name base to which ``_links.txt`` is appended.
+    links : set
         set of label tuples {(x,y),(z,w),...}
-
     """
     with open(os.path.join(savedir,basename+'_links.txt'), "w",newline='') as out:
         csv_out = writer(out)

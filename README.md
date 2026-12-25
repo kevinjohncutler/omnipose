@@ -1,68 +1,62 @@
-# Omnipose Refactor (WIP)
+<img src="https://github.com/kevinjohncutler/omnipose/blob/main/logo.png?raw=true" width="200" alt="Omnipose">
 
-![coverage](badges/coverage.svg)
+# Omnipose
 
-This folder hosts a clean, minimal re-implementation of Omnipose with two separable packages:
+[![PyPI version](https://badge.fury.io/py/omnipose.svg)](https://pypi.org/project/omnipose/)
+[![Downloads](https://static.pepy.tech/personalized-badge/omnipose?period=total&units=international_system&left_color=grey&right_color=green&left_text=Downloads)](https://pepy.tech/project/omnipose)
 
-- `omnipose`: the core Omnipose package (ND-first, backwards-compatible API)
-- `omnitools`: shared utilities (plotting, file management, transforms)
+Omnipose segments cells of any shape in 2D and 3D images. It builds on
+[Cellpose](https://github.com/MouseLand/cellpose) in the ways described in our
+[paper](https://www.nature.com/articles/s41592-022-01639-4), and comes with trained models for bacteria in phase contrast
+and fluorescence, *C. elegans*, and more.
 
-The goal is to preserve all current model behaviors and outputs while simplifying structure and removing unused Cellpose code paths.
+**[Documentation](https://omnipose.readthedocs.io)**
 
-## Goals
-- Preserve model logic and argument semantics for backwards compatibility.
-- Ensure identical outputs for existing models.
-- Prioritize ND implementations; port 2D-only code only for outline plotting utilities.
-- Separate generic plotting/file/transforms into `omnitools`.
-- Keep tests and GUI functional.
-- Avoid nested class overrides (e.g., `UnetModel`/`CellposeModel`/`Cellpose`).
+## Install
 
-## Progress
-- [x] Define target package structure and module mapping.
-- [x] Create parity test harness for side-by-side comparisons.
-- [ ] Identify and extract shared utilities into `omnitools`.
-- [ ] Port ND-centric core and model definitions.
-- [ ] Migrate GUI bindings to new package entrypoints.
-- [ ] Verify model output parity and update tests.
+```bash
+pip install omnipose            # Python and command line
+pip install "omnipose[gui]"     # with the viewer
+pip install "omnipose[fast]"    # with faster training kernels for NVIDIA and Apple GPUs
+```
 
-## Module Mapping (Draft)
-Goal: keep ND-first logic intact and avoid behavior changes. This is a starting map.
+Omnipose needs Python 3.11 or later, and 3.12 is recommended. Apple GPUs work without further steps. On Windows with an
+NVIDIA GPU, first install PyTorch with the command from [pytorch.org](https://pytorch.org/get-started/locally/).
 
-| Current module | Target module | Notes |
-| --- | --- | --- |
-| `src/omnipose/core.py` | `refactor/src/omnipose/core.py` | ND-centric core + model logic; preserve function signatures |
-| `src/omnipose/data.py` | `refactor/src/omnipose/data.py` | Data I/O and preprocessing; confirm ND handling |
-| `src/omnipose/loss.py` | `refactor/src/omnipose/loss.py` | Model losses; keep outputs identical |
-| `src/omnipose/gpu.py` | `refactor/src/omnipose/gpu.py` | Device selection/helpers |
-| `src/omnipose/measure.py` | `refactor/src/omnipose/measure.py` | Metrics/measurements; ND-first |
-| `src/omnipose/stacks.py` | `refactor/src/omnipose/stacks.py` | Volume stack helpers |
-| `src/omnipose/cli.py` | `refactor/src/omnipose/cli.py` | CLI entry; keep flags/args |
-| `src/omnipose/__main__.py` | `refactor/src/omnipose/__main__.py` | CLI entrypoint |
-| `src/omnipose/dependencies.py` | `refactor/src/omnipose/dependencies.py` | Dependency checks (keep lazy imports) |
-| `src/omnipose/logger.py` | `refactor/src/omnipose/logger.py` | Logging setup |
-| `src/omnipose/profiling.py` | `refactor/src/omnipose/profiling.py` | Profiling utilities |
-| `src/omnipose/color.py` | `refactor/src/omnitools/color.py` | Generic color utilities |
-| `src/omnipose/plot.py` | `refactor/src/omnitools/plot.py` | Plotting utils; retain 2D outline plotting |
-| `src/omnipose/utils.py` | `refactor/src/omnitools/utils.py` | Generic helpers (file mgmt, transforms) |
-| `src/omnipose/transforms.py` | `refactor/src/omnitools/transforms.py` | Placeholder for shared transforms |
-| `src/omnipose/misc.py` | `refactor/src/omnitools/misc.py` | Dev helpers (may move subset) |
-| `src/omnipose/experimental_plot/*` | `refactor/src/omnitools/experimental_plot/*` | Keep optional/experimental |
+## Use
 
-## ND Priority Notes
-- ND implementations are the default; avoid porting 2D-only logic except outline plotting utilities.
-- Any 2D-only modules should be isolated under `omnitools` if still needed.
-- Preserve all function signatures and argument semantics for model logic and preprocessing.
+In the viewer, to segment images and correct masks by hand:
 
-## Initial `omnitools` API Targets (Draft)
-- `omnitools.color`: `sinebow`
-- `omnitools.plot`: `setup`, 2D outline plotting helpers
-- `omnitools.utils`: `get_module`, `safe_divide`, `rescale`, `find_files`, `getname`, `to_16_bit`
-- `omnitools.transforms`: shared ND transforms (placeholder)
-- `omnitools.misc`: ND grid/label helpers (subset from `misc.py`)
+```bash
+omnipose
+```
 
-## Notes
-- Temporary package name: `omnipose` to allow co-install with existing `omnipose`.
-- Parity tests live in `refactor/tests_parity/`.
+On the command line, for a folder of images:
 
-## Parity Runs
-- `Sample000033.png` with `bact_phase_affinity`: masks identical (CPU).
+```bash
+omnipose --dir <folder> --pretrained_model bact_phase_omni --use_gpu --save_tif --no_npy
+```
+
+In Python:
+
+```python
+from omnipose import models
+
+model = models.OmniModel(gpu=True, model_type="bact_phase_omni")
+masks, flows = model.eval(images)   # images: a list of arrays
+```
+
+To train on your own images, with label images named `<image>_masks.tif` next to them:
+
+```bash
+omnipose --train --use_gpu --dir <folder> --mask_filter _masks --pretrained_model None --n_epochs 500 --learning_rate 0.1
+```
+
+The documentation has more on [models](https://omnipose.readthedocs.io/models.html),
+[settings](https://omnipose.readthedocs.io/settings.html), and
+[training](https://omnipose.readthedocs.io/training.html), including 3D.
+
+## License
+
+Omnipose is free for noncommercial use. See
+[LICENSE](https://github.com/kevinjohncutler/omnipose/blob/main/LICENSE) for the terms and the contact for commercial use.

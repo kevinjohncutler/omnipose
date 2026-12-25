@@ -44,6 +44,7 @@ MANIFEST
 #  before PyInstaller builds the exe, so as to inject date/other infos into it.
 *.manifest
 *.spec
+!packaging/omnipose.spec
 
 # Installer logs
 pip-log.txt
@@ -156,3 +157,10 @@ docs/api/*.rst
 tmp/
 temp_output/
 .coverage_combined/
+
+# Experiment outputs, local tool state, and file-sync leftovers: never committed
+outputs/
+.claude/
+node_modules */
+*conflicted copy*
+.smbdelete*

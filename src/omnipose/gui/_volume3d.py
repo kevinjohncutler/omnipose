@@ -12,7 +12,7 @@ Shape conventions (spacetime: the leading axis is time "t"; for confocal it is
   - volume / masks / dist : ``(D, H, W)``  (D = depth/time)
   - flow field ``mu``      : ``(3, D, H, W)`` = ``[d_depth, dy, dx]``
   - affinity ``spatial``   : ``(S, D, H, W)`` uint8, S = 3**dim - 1 = 26 (center dropped)
-  - steps                  : ``(S, 3)`` int8 neighbour offsets ``[dz, dy, dx]``
+  - steps                  : ``(S, 3)`` int8 neighbor offsets ``[dz, dy, dx]``
   - points                 : ``(N, 3)`` float32 ``[z, y, x]``
 
 Binary payloads are gzip+base64 (decode in-browser with DecompressionStream or
@@ -95,7 +95,7 @@ def _to_uint8(vol: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 def kernel_steps(dim: int) -> tuple[np.ndarray, int]:
-    """Non-centre neighbour offsets for ``dim`` and the centre index.
+    """Non-center neighbor offsets for ``dim`` and the center index.
 
     Returns ``(steps, center_idx)`` where ``steps`` is ``(3**dim - 1, dim)``
     int8 with the centre (zero) offset removed. dim=2 -> 8 steps, dim=3 -> 26.
@@ -139,7 +139,7 @@ def affinity_volume(masks: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Spatial affinity graph for a label volume.
 
     Returns ``(steps, spatial)`` where ``steps`` is ``(S, dim)`` int8 and
-    ``spatial`` is ``(S, *spatial)`` uint8 (1 = neighbour shares the label),
+    ``spatial`` is ``(S, *spatial)`` uint8 (1 = neighbor shares the label),
     centre offset removed (S = 3**dim - 1).
 
     NOTE: ``(S, *spatial)`` is large for full volumes (26 x voxels). Callers

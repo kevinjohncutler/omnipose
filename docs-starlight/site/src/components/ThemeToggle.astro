@@ -1,0 +1,40 @@
+---
+// One button: sun/moon. Follows the OS until clicked; choosing the OS's own mode returns to "auto".
+import { Icon } from '@astrojs/starlight/components';
+---
+<theme-toggle class="theme-toggle-wrap">
+	<button type="button" class="theme-toggle" aria-label="Switch between light and dark mode" title="Switch between light and dark mode">
+		<Icon name="moon" class="tt-moon" size="1.25rem" />
+		<Icon name="sun" class="tt-sun" size="1.25rem" />
+	</button>
+</theme-toggle>
+
+<style is:global>
+	.theme-toggle { display: flex; align-items: center; justify-content: center; padding: 0.4rem; border: 0; border-radius: 0.4rem;
+		background: transparent; color: var(--sl-color-gray-3); cursor: pointer; }
+	.theme-toggle:hover { color: var(--sl-color-white); background: var(--sl-color-gray-6); }
+	/* show the mode a click switches TO */
+	:root[data-theme='light'] .theme-toggle .tt-sun,
+	:root[data-theme='dark'] .theme-toggle .tt-moon { display: none; }
+</style>
+
+<script>
+	const KEY = 'starlight-theme';
+	const system = () => (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+	const stored = () => { const t = localStorage.getItem(KEY); return t === 'light' || t === 'dark' ? t : 'auto'; };
+	const apply = (t: string) => { document.documentElement.dataset.theme = t === 'auto' ? system() : t; };
+	class ThemeToggle extends HTMLElement {
+		constructor() {
+			super();
+			apply(stored());
+			this.querySelector('button')?.addEventListener('click', () => {
+				const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+				const pref = next === system() ? 'auto' : next;
+				localStorage.setItem(KEY, pref === 'auto' ? '' : pref);
+				apply(pref);
+			});
+		}
+	}
+	if (!customElements.get('theme-toggle')) customElements.define('theme-toggle', ThemeToggle);
+	matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (stored() === 'auto') apply('auto'); });
+</script>

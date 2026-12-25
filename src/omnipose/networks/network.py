@@ -1,3 +1,4 @@
+"""UnetND, the N-dimensional U-Net, and its building blocks."""
 
 import numpy as np
 import torch
@@ -54,6 +55,16 @@ def batchconv(in_channels, out_channels, kernel_size, dim, dilation, relu=True):
 
     return nn.Sequential(*layers)
 
+def fix_input_scale(norm, in_channels):
+    """Leave the scale of a one-channel input's batch norm out of training.
+
+    That scale is one number multiplying the image. The convolution after it feeds another batch norm, which cancels
+    its size, so the loss does not depend on it and it drifted; when it crossed zero the image contrast inverted and
+    the loss jumped 5 to 20 times, for about 80 steps. The value itself is kept, so saved models behave as before."""
+    if in_channels == 1:
+        norm.weight.requires_grad_(False)
+
+
 class resdown(nn.Module):
     def __init__(self, in_channels, out_channels, sz, dim, dilation):
         super().__init__()
@@ -68,6 +79,7 @@ class resdown(nn.Module):
                 self.conv.add_module('conv_%d'%t, batchconv(in_channels, out_channels, sz, dim, dilation))
             else:
                 self.conv.add_module('conv_%d'%t, batchconv(out_channels, out_channels, sz, dim, dilation))
+        fix_input_scale(self.conv[0][0], in_channels)     # not proj: its size matters, so it has no jump at zero
                 
     def forward(self, x):
         x = self.proj(x) + self.conv[1](self.conv[0](x))
@@ -83,6 +95,7 @@ class convdown(nn.Module):
                 self.conv.add_module('conv_%d'%t, batchconv(in_channels, out_channels, sz, dim, dilation))
             else:
                 self.conv.add_module('conv_%d'%t, batchconv(out_channels, out_channels, sz, dim, dilation))
+        fix_input_scale(self.conv[0][0], in_channels)
                 
     def forward(self, x):
         x = self.conv[0](x)
@@ -127,7 +140,9 @@ class convup(nn.Module):
         self.conv.add_module('conv_0', batchconv(in_channels, out_channels, sz, dim, dilation)) # kernel_size, dim, dilation, relu
         self.conv.add_module('conv_1', batchconvstyle(out_channels, out_channels, style_channels, sz, dim, dilation, concatenation=concatenation))
         
-    def forward(self, x, y, style):
+    def forward(self, x, y, style, mkldnn=False):
+        # mkldnn is accepted (and ignored) because upsample.forward passes it to
+        # every block; without it residual_on=False raised TypeError.
         # print('convup')
         # print(x.shape)
         # print(y.shape)
@@ -242,12 +257,20 @@ class upsample(nn.Module):
                                 convup(nbase[n], nbase[n-1], nbase[-1], parent, dilation=dilation))
                 
 
+    def _upsample(self, x):
+        # Autocast lists nearest upsampling as an fp32 op, so under AMP every upsample cast the fp16 activation to
+        # fp32 and the skip add and batch norm after it ran in fp32 too, until the next convolution cast back
+        # (1.15x slower AMP steps, 13% more peak memory). Nearest upsampling only copies values, so it is exact
+        # in the input's dtype.
+        with torch.autocast(x.device.type, enabled=False):
+            return self.upsampling(x)
+
     def forward(self, style, xd, mkldnn=False):  # input style, T0 is xd (the downsampled data, feature map)
         x = xd[-1]  # Start with the deepest feature map
         for n in range(len(self.up)):  # Iterate through all layers
             idx = -(n + 1)  # Convert to negative index
             if n > 0:  # Skip upsampling for the first layer
-                x = cp.checkpoint(self.upsampling, x) if self.checkpoint else self.upsampling(x)
+                x = cp.checkpoint(self._upsample, x) if self.checkpoint else self._upsample(x)
             
             x = cp.checkpoint(self.up[idx], x, xd[idx], style, False) if self.checkpoint else self.up[idx](x, xd[idx], style, mkldnn=False)
             
@@ -348,45 +371,13 @@ class UnetND(nn.Module):
 
         
     def load_model(self, filename, cpu=False):
-        if not cpu:
-            target_device, _ = get_device()
-            try:
-                self.load_state_dict(torch.load(filename,
-                                                map_location=target_device,
-                                                weights_only=True))
-            except RuntimeError as e:
-                if "Attempting to deserialize object on a CUDA device" not in str(e):
-                    raise
-                self.load_state_dict(torch.load(filename,
-                                                map_location=torch_CPU,
-                                                weights_only=True))
-
-        else:
-            self.__init__(self.nbase,
-                          self.nout,
-                          self.sz,
-                          self.residual_on,
-                          self.style_on,
-                          self.concatenation,
-                          self.mkldnn,
-                          self.dim,
-                          self.checkpoint,
-                          self.do_dropout,
-                          self.kernel_size, self.scale_factor, self.dilation)
+        """Load saved weights. Raises if they do not fit this network (on the CPU this used to print a message and
+        go on with random weights)."""
+        dev = torch_CPU if cpu else get_device()[0]
+        try:
+            state_dict = torch.load(filename, map_location=dev, weights_only=True)
+        except RuntimeError as e:
+            if "Attempting to deserialize object on a CUDA device" not in str(e):
+                raise
             state_dict = torch.load(filename, map_location=torch_CPU, weights_only=True)
-            # print('ggg',state_dict)
-            try:
-#                 from collections import OrderedDict
-#                 new_state_dict = OrderedDict()
-
-#                 for k, v in state_dict.items():
-#                     if 'module' not in k:
-#                         k = 'module.'+k
-#                     else:
-#                         k = k.replace('features.module.', 'module.features.')
-#                     new_state_dict[k]=v
-
-#                 self.load_state_dict(new_state_dict, strict=False)
-                self.load_state_dict(state_dict, strict=False)
-            except Exception as e:  # pragma: no cover
-                print('failed to load model', e)
+        self.load_state_dict(state_dict)

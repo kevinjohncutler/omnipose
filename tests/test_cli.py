@@ -15,7 +15,8 @@ def _write_training_pair(directory: Path, stem: str) -> None:
 
 
 def _latest_model_file(model_dir: Path) -> Path:
-    candidates = [p for p in model_dir.iterdir() if p.is_file()]
+    # the training log (<model>_train.log) sits next to the model files and is written last
+    candidates = [p for p in model_dir.iterdir() if p.is_file() and not p.name.endswith("_train.log")]
     if not candidates:
         raise FileNotFoundError(f"No model files found in {model_dir}")
     return max(candidates, key=lambda p: p.stat().st_mtime)

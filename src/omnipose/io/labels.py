@@ -1,3 +1,4 @@
+"""Find, load, and save label files and segmentation results."""
 from .imports import *
 from .links import load_links
 from skimage.transform import resize as skimage_resize
@@ -8,36 +9,36 @@ from skimage.transform import resize as skimage_resize
 # the one place it is needed internally 
 def get_label_files(img_names, label_filter='_cp_masks', img_filter='', ext=None,
                     dir_above=False, subfolder='', parent=None, links=False):
-    """
-    Get the corresponding labels and flows for the given file images. If no extension is given,
-    looks for TIF, TIFF, and PNG. If multiple are found, the first in the list is returned. 
-    If extension is given, no checks for file existence are made - useful for finding nonstandard output like txt or npy. 
-    
+    """Get the corresponding labels and flows for the given file images.
+
+    If no extension is given, looks for TIF, TIFF, PNG, NPY, and NPZ, in this order. If multiple are present, the first
+    is used; an image without a label file is left out, with a warning.
+    If extension is given, no checks for file existence are made - useful for nonstandard output like txt or npy.
+
     Parameters
     ----------
-    img_names: list, str
+    img_names : list of str
         list of full image file paths
-    label_filter: str
-        the label filter sufix, defaults to _cp_masks
-        can be _flows, _ncolor, etc. 
-    ext: str
-        the label extension
-        can be .tif, .png, .txt, etc. 
-    img_filter: str
+    label_filter : str, default '_cp_masks'
+        the label filter suffix, can be _flows, _ncolor, etc.
+    img_filter : str, default ''
         the image filter suffix, e.g. _img
-    dir_above: bool
-        whether or not masks are stored in the image parent folder    
-    subfolder: str
+    ext : str, optional
+        the label extension
+        can be .tif, .png, .txt, etc.
+    dir_above : bool, default False
+        whether or not masks are stored in the image parent folder
+    subfolder : str, default ''
         the name of the subfolder where the labels are stored
-    parent: str
-        parent folder or list of folders where masks are stored, if different from images 
-    links: bool
-        whether or not to search for and return stored link files 
-     
+    parent : str or list, optional
+        parent folder or list of folders where masks are stored, if different from images
+    links : bool, default False
+        whether or not to search for and return stored link files
+
     Returns
     -------
-    list of all absolute label paths (str)
-    
+    label_paths : list of str
+        label paths. With links=True, a tuple of this list and the list of link files (None where there is none).
     """
 
     nimg = len(img_names)
@@ -105,18 +106,33 @@ def load_train_test_data(train_dir, test_dir=None, image_filter='', mask_filter=
 
     Parameters
     ----------
-    lazy : bool (default False)
+    train_dir : str
+        folder with the training images and labels
+    test_dir : str, optional
+        folder with the test images and labels
+    image_filter : str, default ''
+        suffix of the image file names, e.g. _img
+    mask_filter : str, default '_masks'
+        suffix of the label file names
+    unet : bool, default False
+        not used
+    look_one_level_down : bool, default True
+        also use images in the subfolders of each folder
+    omni : bool, default False
+        not used
+    do_links : bool, default True
+        if False, link files are ignored
+    lazy : bool, default False
         When True, return file paths instead of in-memory arrays.
-        ``images`` and ``labels`` in the return tuple will be lists of path
+        ``images`` and ``labels`` in the result will be lists of path
         strings; no imread calls are made.  The caller is responsible for
         loading and preprocessing on demand (e.g. inside DataLoader workers).
 
     Returns
     -------
-    Result with attributes: images, labels, links, image_names,
-    test_images, test_labels, test_links, image_names_test.
-
-    When ``lazy=True``, images and labels contain file paths instead of arrays.
+    result : Result
+        Named result that also unpacks in this order: ``images``, ``labels``, ``links``, ``image_names``,
+        ``test_images``, ``test_labels``, ``test_links``, and ``image_names_test``.
     """
 
     image_names = get_image_files(train_dir, mask_filter, image_filter, look_one_level_down)
@@ -180,33 +196,26 @@ def load_train_test_data(train_dir, test_dir=None, image_filter='', mask_filter=
 
 
 def masks_flows_to_seg(images, masks, flows, diams, file_names, channels=None):
-    """ save output of model eval to be loaded in GUI 
+    """Save output of model eval to be loaded in GUI.
 
-    can be list output (run on multiple images) or single output (run on single image)
+    Can be list output (run on multiple images) or single output (run on single image).
 
-    saved to file_names[k]+'_seg.npy'
-    
+    Saved to the image path without its extension, plus ``_seg.npy``.
+
     Parameters
-    -------------
-
-    images: (list of) 2D or 3D arrays
+    ----------
+    images : (list of) 2D or 3D arrays
         input images
-
-    masks: (list of) 2D arrays, int
+    masks : (list of) 2D arrays, int
         masks output from eval, where 0=NO masks; 1,2,...=mask labels
-
-    flows: (list of) list of ND arrays
+    flows : (list of) list of ND arrays
         flows output from eval
-
-    diams: float array
+    diams : float or array
         diameters used for segmentation
-
-    file_names: (list of) str
+    file_names : (list of) str
         names of files of images
-
-    channels: list of int (optional, default None)
-        channels used for segmentation
-    
+    channels : list of int, optional
+        channels used for segmentation, [0,0] if None
     """
     
     if channels is None:
@@ -275,40 +284,57 @@ def save_masks(images, masks, flows, file_names, png=True, tif=False,
                suffix='', save_flows=False, outline_col=[1,0,0],
                save_ncolor=False, dir_above=False, in_folders=False, savedir=None,
                save_plot=True, omni=True, channel_axis=None, channels=None):
-    """ save masks + nicely plotted segmentation image to png and/or tiff
+    """Save masks + nicely plotted segmentation image to png and/or tiff.
 
-    if png, masks[k] for images[k] are saved to file_names[k]+'_cp_masks.png'
+    In the file names below, ``NAME`` is the image file name without its extension:
 
-    if tif, masks[k] for images[k] are saved to file_names[k]+'_cp_masks.tif'
+    - if png, masks[k] for images[k] are saved to ``NAME_cp_masks.png``
+    - if tif, masks[k] for images[k] are saved to ``NAME_cp_masks.tif``
+    - if png and save_plot, the full segmentation figure is saved to ``NAME_cp_output.png``
+    - if save_ncolor, the N-color labels are saved to ``NAME_cp_ncolor_masks.png``
+    - if save_flows, the RGB flow picture and the flow field are saved to ``NAME_flows.tif`` and ``NAME_dP.tif``
 
-    if png and matplotlib installed, full segmentation figure is saved to file_names[k]+'_cp.png'
+    A suffix, if given, goes just before the extension. 3D masks and stacks are always saved as TIF.
 
-    only tif option works for 3D data
-    
     Parameters
-    -------------
-
-    images: (list of) 2D, 3D or 4D arrays
+    ----------
+    images : (list of) 2D, 3D, or 4D arrays
         images input into the model
-
-    masks: (list of) 2D arrays, int
-        masks output from omnipose.eval, where 0=NO masks; 1,2,...=mask labels
-
-    flows: (list of) list of ND arrays 
-        flows output from omnipose.eval
-
-    file_names: (list of) str
+    masks : (list of) 2D arrays, int
+        masks output from OmniModel.eval, where 0=NO masks; 1,2,...=mask labels
+    flows : (list of) list of ND arrays
+        flows output from OmniModel.eval
+    file_names : (list of) str
         names of files of images
-        
-    savedir: str
-        absolute path where images will be saved. Default is none (saves to image directory)
-    
-    save_flows, save_ncolor: bool
-        Can choose which outputs/views to save.
+    png : bool, default True
+        save the masks as PNG
+    tif : bool, default False
+        save the masks as TIF
+    suffix : str, default ''
+        text added to the end of each file name; a leading underscore is added if missing
+    save_flows : bool, default False
+        save the flows
+    outline_col : list, default [1,0,0]
+        not used
+    save_ncolor : bool, default False
+        save the N-color labels.
         ncolor is a 4 (or 5, if 4 takes too long) index version of the labels that
         is way easier to visualize than having hundreds of unique colors that may
         be similar and touch. Any color map can be applied to it (0,1,2,3,4,...).
-    
+    dir_above : bool, default False
+        save to the parent of the image directory (ignored if savedir is given)
+    in_folders : bool, default False
+        sort the outputs into the subfolders ``masks``, ``ncolor_masks``, ``flows``, and ``cp_output``
+    savedir : str, optional
+        absolute path where images will be saved. Default is None (saves to image directory)
+    save_plot : bool, default True
+        save the segmentation figure (PNG option only)
+    omni : bool, default True
+        draw the figure for Omnipose results
+    channel_axis : int, optional
+        axis of the image that holds the channels, for the figure
+    channels : list, optional
+        not used
     """
     # Batch mode: ``file_names`` is the unambiguous signal — a single path
     # is a string / Path, a batch is a sequence of those. ``masks`` may be
@@ -328,8 +354,8 @@ def save_masks(images, masks, flows, file_names, png=True, tif=False,
         if suffix[0]!='_':
             suffix = '_'+suffix
         
-    if masks.ndim > 2 and not tif:
-        raise ValueError('cannot save 3D outputs as PNG, use tif option instead')
+    if masks.ndim > 2 and png and not tif:
+        io_logger.warning('PNG files cannot hold 3D masks, saving TIF instead')
 #     base = os.path.splitext(file_names)[0]
     
     if savedir is None: 
@@ -371,6 +397,8 @@ def save_masks(images, masks, flows, file_names, png=True, tif=False,
 
     # format_labels will also automatically use lowest bit depth possible
     masks = ncolor.format_labels(masks) 
+    if png:
+        masks = masks.astype(np.uint16)     # PNG cannot hold the int32 that format_labels may return
 
     # save masks
     with warnings.catch_warnings():

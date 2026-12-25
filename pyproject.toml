@@ -18,7 +18,9 @@ classifiers = [
 dynamic = ["version"]
 
 dependencies = [
-    "ocdkit>=0.0.9",    # shared utilities (array, gpu, io, measure, morphology, spatial); >=0.0.9 for the GPU hysteresis_threshold fix (matches skimage)
+    # shared utilities (array, gpu, io, measure, morphology, noise, spatial); >=0.0.11 for utils.gpu.triton_ready and for
+    # installing without a compiler on Python 3.14
+    "ocdkit>=0.0.11",
     "numba>=0.61.0",    # let numba control numpy version
     "numpy",            # numba controls numpy version (v2 supported across deps as of July 2025)
     "scipy",
@@ -33,8 +35,6 @@ dependencies = [
     "torchvf",          # do we need this anymore?
     "tqdm",
     "natsort",
-    "bioio",
-    "bioio-czi",        # CZI file support plugin
     "numexpr",
     "torch_optimizer",  # for RADAM, now supported directly in pytorch
     "tifffile",
@@ -52,10 +52,15 @@ dependencies = [
 # Optional groups installable via ``pip install omnipose[gui]`` etc.
 [project.optional-dependencies]
 gui = [
+    # the viewer's own server and desktop window dependencies (fastapi, uvicorn,
+    # python-multipart, pywebview, and pywin32 on Windows), kept in one place
+    "ocdkit[viewer,desktop]>=0.0.11",
     "imageio",
-    "pywebview",
-    "fastapi",
-    "uvicorn",
+]
+# faster training kernels for NVIDIA and Apple GPUs, picked up automatically (train(ndtorch=None))
+fast = [
+    "ndtorch>=0.3.0; platform_system == 'Darwin'",
+    "ndtorch[cuda]>=0.3.0; platform_system != 'Darwin'",
 ]
 # distributed group is currently empty; "all" = gui (+ distributed when it grows)
 all = ["omnipose[gui]"]
@@ -77,6 +82,10 @@ Homepage = "https://github.com/kevinjohncutler/omnipose"
 omnipose = "omnipose.__main__:main"
 omnipose-loss-server = "omnipose.cli.loss_server:main"
 omnipose-sweep-report = "omnipose.cli.sweep_report:main"
+
+# the command that the pinned app (macOS), shortcut (Windows), and desktop entry (Linux) start; see omnipose.gui.main
+[project.gui-scripts]
+omnipose-gui = "omnipose.gui:main"
 
 [project.entry-points."ocdkit.plugins"]
 omnipose = "omnipose.gui:plugin"

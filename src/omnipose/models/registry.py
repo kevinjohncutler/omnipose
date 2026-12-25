@@ -1,3 +1,4 @@
+"""Names of the built-in models."""
 C2_BD_MODELS = [
     'bact_phase_omni',
     'bact_fluor_omni',

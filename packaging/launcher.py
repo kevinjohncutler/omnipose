@@ -1,0 +1,42 @@
+"""Entry point of the standalone Omnipose app (see omnipose.spec).
+
+The same launcher as ``omnipose`` from a pip install, with what a frozen app needs on top: worker processes that start
+from the bundle, no code reloading, and none of the wrapper app that ocdkit makes for pip installs (this IS the app)."""
+import multiprocessing
+import os
+import sys
+from pathlib import Path
+
+
+def main():
+    multiprocessing.freeze_support()   # a worker process re-runs this executable; this is where it turns into a worker
+    here = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    sample = here / "samples" / "e1t1_crop.tif"
+    if sample.is_file():
+        os.environ.setdefault("OCDKIT_VIEWER_SAMPLE_IMAGE", str(sample))
+    # the app folder must not change once it is signed, so caches go to the user's own folder
+    if sys.platform == "darwin":
+        cache = Path.home() / "Library" / "Caches" / "Omnipose"
+    elif sys.platform == "win32":
+        cache = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Omnipose" / "Cache"
+    else:
+        cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "omnipose"
+    os.environ.setdefault("NUMBA_CACHE_DIR", str(cache / "numba"))
+    os.environ.setdefault("MPLCONFIGDIR", str(cache / "matplotlib"))
+
+    if sys.platform == "darwin":
+        from ocdkit.desktop import pinning
+        pinning.setup_platform = lambda app: None
+        pinning.relaunch_via_bundle = lambda app: None
+        # setting the icon from code replaces the Dock's own rendering of the bundle icon with a flat picture
+        pinning.set_window_icon = lambda app, **kw: None
+
+    args = sys.argv[1:]
+    from omnipose.__main__ import _wants_gui, main as omnipose_main
+    if _wants_gui(args):
+        args = [*args, "--no-reload"]
+    omnipose_main(args)
+
+
+if __name__ == "__main__":
+    main()

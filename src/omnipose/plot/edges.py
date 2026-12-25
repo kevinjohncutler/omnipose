@@ -1,3 +1,4 @@
+"""Plots of affinity graph edges."""
 import types
 
 from .imports import *
@@ -47,7 +48,7 @@ def plot_edges(
     nstep, npix = affinity_graph.shape
     coords = tuple(coords)
 
-    # build lookup tables for neighbours
+    # build lookup tables for neighbors
     indexes, neigh_inds, ind_matrix = get_neigh_inds(tuple(neighbors), coords, shape)
 
     # default to all steps if none supplied
@@ -70,7 +71,7 @@ def plot_edges(
         src_idx = px_inds[mask]
         dst_idx = neigh_inds[s, mask]
 
-        valid = dst_idx >= 0  # drop out-of-bounds neighbours
+        valid = dst_idx >= 0  # drop out-of-bounds neighbors
         src_idx = src_idx[valid]
         dst_idx = dst_idx[valid]
 

@@ -1,3 +1,4 @@
+"""Segmentation scores: IoU matching, average precision, aggregated Jaccard index, and boundary scores."""
 from .imports import *
 
 from ocdkit.measure import (
@@ -15,7 +16,7 @@ def _circle_mask(radius):
 
 
 def mask_ious(masks_true, masks_pred):
-    """ return best-matched masks """
+    """Return the IoU of each true mask with its best-matched predicted mask, and the labels of those matches."""
     iou = _intersection_over_union(masks_true, masks_pred)[1:,1:]
     n_min = min(iou.shape[0], iou.shape[1])
     costs = -(iou >= 0.5).astype(float) - iou / (2*n_min)
@@ -27,7 +28,7 @@ def mask_ious(masks_true, masks_pred):
     return iout, preds
 
 def boundary_scores(masks_true, masks_pred, scales):
-    """ boundary precision / recall / Fscore """
+    """Boundary precision, recall, and F-score at each scale."""
     diams = [core.diam.diameters(lbl) for lbl in masks_true]
     precision = np.zeros((len(scales), len(masks_true)))
     recall = np.zeros((len(scales), len(masks_true)))
@@ -52,21 +53,19 @@ def boundary_scores(masks_true, masks_pred, scales):
 
 
 def aggregated_jaccard_index(masks_true, masks_pred):
-    """ AJI = intersection of all matched masks / union of all masks 
-    
+    """AJI = intersection of all matched masks / union of all masks.
+
     Parameters
-    ------------
-    
-    masks_true: list of ND-arrays (int) or ND-array (int) 
+    ----------
+    masks_true : list of ND arrays, int
         where 0=NO masks; 1,2... are mask labels
-    masks_pred: list of ND-arrays (int) or ND-array (int) 
-        ND-array (int) where 0=NO masks; 1,2... are mask labels
+    masks_pred : list of ND arrays, int
+        where 0=NO masks; 1,2... are mask labels
 
     Returns
-    ------------
-
-    aji : aggregated jaccard index for each set of masks
-
+    -------
+    aji : array
+        aggregated jaccard index for each set of masks
     """
 
     aji = np.zeros(len(masks_true))
@@ -81,31 +80,30 @@ def aggregated_jaccard_index(masks_true, masks_pred):
 
 
 def average_precision(masks_true, masks_pred, threshold=[0.5, 0.75, 0.9]):
-    """ average precision estimation: AP = TP / (TP + FP + FN)
+    """Average precision estimation: AP = TP / (TP + FP + FN).
 
     This function is based heavily on the *fast* stardist matching functions
     (https://github.com/mpicbg-csbd/stardist/blob/master/stardist/matching.py)
 
     Parameters
-    ------------
-    
-    masks_true: list of ND-arrays (int) or ND-array (int) 
+    ----------
+    masks_true : (list of) ND arrays, int
         where 0=NO masks; 1,2... are mask labels
-    masks_pred: list of ND-arrays (int) or ND-array (int) 
-        ND-array (int) where 0=NO masks; 1,2... are mask labels
+    masks_pred : (list of) ND arrays, int
+        where 0=NO masks; 1,2... are mask labels
+    threshold : float or list of float, default [0.5, 0.75, 0.9]
+        IoU thresholds for a match
 
     Returns
-    ------------
-
-    ap: array [len(masks_true) x len(threshold)]
-        average precision at thresholds
-    tp: array [len(masks_true) x len(threshold)]
-        number of true positives at thresholds
-    fp: array [len(masks_true) x len(threshold)]
-        number of false positives at thresholds
-    fn: array [len(masks_true) x len(threshold)]
-        number of false negatives at thresholds
-
+    -------
+    ap : array
+        average precision at thresholds, [len(masks_true) x len(threshold)]
+    tp : array
+        number of true positives at thresholds, same shape
+    fp : array
+        number of false positives at thresholds, same shape
+    fn : array
+        number of false negatives at thresholds, same shape
     """
     not_list = False
     if not isinstance(masks_true, list):
@@ -138,7 +136,7 @@ def average_precision(masks_true, masks_pred, threshold=[0.5, 0.75, 0.9]):
     return Result(ap=ap, tp=tp, fp=fp, fn=fn)
 
 def flow_error(maski, dP_net, use_gpu=False, device=None):
-    """ error in flows from predicted masks vs flows predicted by network run on image
+    """Error in flows from predicted masks vs flows predicted by network run on image.
 
     This function serves to benchmark the quality of masks, it works as follows
     1. The predicted masks are used to create a flow diagram
@@ -148,22 +146,23 @@ def flow_error(maski, dP_net, use_gpu=False, device=None):
     Masks with flow_errors greater than 0.4 are discarded by default via flow_threshold.
 
     Parameters
-    ------------
-    
-    maski: ND-array (int) 
-        masks produced from running dynamics on dP_net, 
+    ----------
+    maski : ND array, int
+        masks produced from running dynamics on dP_net,
         where 0=NO masks; 1,2... are mask labels
-    dP_net: ND-array (float) 
+    dP_net : ND array, float
         ND flows where dP_net.shape[1:] = maski.shape
+    use_gpu : bool, default False
+        compute the flows of the masks on the GPU
+    device : torch.device, optional
+        device to compute on; picked from use_gpu when None
 
     Returns
-    ------------
-
-    flow_errors: float array with length maski.max()
-        mean squared error between predicted flows and flows from masks
-    dP_masks: ND-array (float)
+    -------
+    flow_errors : array, float
+        mean squared error between predicted flows and flows from masks, with length maski.max()
+    dP_masks : ND array, float
         ND flows produced from the predicted masks
-    
     """
     if dP_net.shape[1:] != maski.shape:
         print('ERROR: net flow is not same size as predicted masks')

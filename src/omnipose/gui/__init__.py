@@ -1,4 +1,4 @@
-"""omnipose.gui — ocdkit.viewer plugin for Omnipose / omnipose.
+"""ocdkit.viewer plugin for Omnipose.
 
 Hosts the ocdkit plugin shim and an in-package Segmenter wrapper. The full
 GUI machinery lives in ``ocdkit.viewer`` (sibling package); ``ocdkit_plugin.py``
@@ -159,8 +159,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         from ocdkit.viewer.segmentation import ACTIVE_PLUGIN
     except ImportError as exc:
         print(
-            "ocdkit is required to launch the viewer. "
-            "Install with: pip install ocdkit",
+            f"The viewer's packages are not installed ({exc}). "
+            "Install them with: pip install 'omnipose[gui]'",
             file=sys.stderr,
         )
         raise SystemExit(1) from exc

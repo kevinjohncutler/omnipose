@@ -1,21 +1,12 @@
 """Parse pretrained-model filenames for residual / style / concatenation flags."""
 
 import os
+import re
 
 
 def parse_model_string(pretrained_model):
-    if isinstance(pretrained_model, list):
-        model_str = os.path.split(pretrained_model[0])[-1]
-    else:
-        model_str = os.path.split(pretrained_model)[-1]
-    if len(model_str) > 3 and model_str[:4] == 'unet':
-        nclasses = max(2, int(model_str[4]))
-    elif len(model_str) > 7 and model_str[:8] == 'cellpose':
-        nclasses = 3
-    else:
-        return True, True, False
-    ostrs = model_str.split('_')[2::2]
-    residual_on = ostrs[0] == 'on'
-    style_on = ostrs[1] == 'on'
-    concatenation = ostrs[2] == 'on'
-    return residual_on, style_on, concatenation
+    """``(residual_on, style_on, concatenation)`` from an automatic model file name
+    (``..._residual_on_style_on_concatenation_off_...``). Any other name means the usual network."""
+    path = pretrained_model[0] if isinstance(pretrained_model, list) else pretrained_model
+    m = re.search(r'residual_(on|off)_style_(on|off)_concatenation_(on|off)', os.path.basename(path))
+    return tuple(v == 'on' for v in m.groups()) if m else (True, True, False)
