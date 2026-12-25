@@ -30,7 +30,8 @@ def _download(url, path, waits=(2, 10, 30)):
             if wait is None or e.code not in (429, 500, 502, 503, 504):
                 raise
             after = (e.headers or {}).get("Retry-After") or ""
-            wait = min(int(after), 60) if after.isdigit() else wait
+            # never sooner than our own wait: an overloaded server can answer "Retry-After: 0"
+            wait = max(wait, min(int(after), 60)) if after.isdigit() else wait
             models_logger.warning("The model server answered %s (%s). Trying again in %d s", e.code, e.reason, wait)
             time.sleep(wait)
 

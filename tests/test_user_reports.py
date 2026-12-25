@@ -238,18 +238,18 @@ def test_model_download_waits_for_a_busy_server(tmp_path, monkeypatch):
     """GitHub sometimes answers 429 (too many requests); a missing file must still fail at once."""
     from urllib.error import HTTPError
     from omnipose.models import helpers
-    answers, waits = [429, 503, None], []
+    answers, waits = [429, 503, 502, None], []
 
     def download(url, path, progress=True):
         code = answers.pop(0)
         if code:
-            raise HTTPError(url, code, "busy", {"Retry-After": "7"} if code == 429 else {}, None)
+            raise HTTPError(url, code, "busy", {429: {"Retry-After": "7"}, 503: {"Retry-After": "0"}}.get(code, {}), None)
         open(path, "w").close()
 
     monkeypatch.setattr(helpers.io, "download_url_to_file", download)
     monkeypatch.setattr(helpers.time, "sleep", waits.append)
     helpers._download("https://example.org/m", str(tmp_path / "m"))
-    assert (tmp_path / "m").is_file() and waits == [7, 10]
+    assert (tmp_path / "m").is_file() and waits == [7, 10, 30]
     for codes, n in (([404], 0), ([429] * 4, 3)):
         answers[:], waits[:] = codes, []
         with pytest.raises(HTTPError):
