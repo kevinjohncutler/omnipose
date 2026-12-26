@@ -250,7 +250,7 @@ def test_model_download_waits_for_a_busy_server(tmp_path, monkeypatch):
     monkeypatch.setattr(helpers.time, "sleep", waits.append)
     helpers._download("https://example.org/m", str(tmp_path / "m"))
     assert (tmp_path / "m").is_file() and waits == [7, 10, 30]
-    for codes, n in (([404], 0), ([429] * 4, 3)):
+    for codes, n in (([404], 0), ([429] * 5, 4)):
         answers[:], waits[:] = codes, []
         with pytest.raises(HTTPError):
             helpers._download("https://example.org/m", str(tmp_path / "x"))

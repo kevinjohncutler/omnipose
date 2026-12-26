@@ -21,7 +21,7 @@ def model_path(model_type, model_index, use_torch):
 
 
 
-def _download(url, path, waits=(2, 10, 30)):
+def _download(url, path, waits=(2, 10, 30, 60)):
     """Download a model, and try again after a wait when the server is busy or limits requests."""
     for wait in (*waits, None):
         try:
