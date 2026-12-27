@@ -10,6 +10,13 @@ from pathlib import Path
 
 
 def main():
+    has_console = sys.stderr is not None
+    if sys.platform == "win32":
+        import nvidia
+        if sys.argv[1:2] == ["--nvidia"]:
+            sys.exit(nvidia.command(sys.argv[2:]))
+        if os.environ.get(nvidia.FOLDER):
+            nvidia.activate()              # before a worker process imports torch
     multiprocessing.freeze_support()   # a worker process re-runs this executable; this is where it turns into a worker
     here = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     sample = here / "samples" / "e1t1_crop.tif"
@@ -29,6 +36,14 @@ def main():
         sys.stderr = sys.stderr or log
     os.environ.setdefault("NUMBA_CACHE_DIR", str(cache / "numba"))
     os.environ.setdefault("MPLCONFIGDIR", str(cache / "matplotlib"))
+
+    if sys.platform == "win32":
+        try:
+            if not sys.argv[1:] and not has_console:   # started with a double click
+                nvidia.offer()
+            nvidia.activate()
+        except Exception:                  # the app works without it
+            traceback.print_exc()
 
     from ocdkit.desktop import pinning
     if sys.platform == "win32":

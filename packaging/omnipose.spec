@@ -25,6 +25,12 @@ for dist in ("omnipose", "ocdkit", "imageio"):
 hidden += collect_submodules("uvicorn") + ["edt", "fastremap"]
 datas += [(os.path.join(ROOT, "docs", "test_files", "e1t1_crop.tif"), "samples"), (os.path.join(ROOT, "LICENSE"), ".")]
 
+if sys.platform == "win32":
+    # the downloaded PyTorch with NVIDIA support (nvidia.py) may import any standard module
+    skip = ("idlelib", "lib2to3", "test", "tkinter", "turtle", "turtledemo", "antigravity", "this")
+    hidden += [m for m in sys.stdlib_module_names if m not in skip and importlib.util.find_spec(m)]
+    hidden += collect_submodules("unittest") + ["nvidia"]
+
 a = Analysis(
     [os.path.join(SPECPATH, "launcher.py")],
     datas=datas, binaries=binaries, hiddenimports=hidden,
