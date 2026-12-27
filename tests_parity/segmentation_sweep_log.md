@@ -1,6 +1,6 @@
 # Segmentation Sweep Log
-- image: /Volumes/HiprDrive/datadrive/omnipose/docs/test_files/Sample000033.png
-- reference_mask: /Volumes/HiprDrive/datadrive/omnipose/docs/test_files/masks/Sample000033_cp_masks.tif
+- image: docs/test_files/Sample000033.png
+- reference_mask: docs/test_files/masks/Sample000033_cp_masks.tif
 - model_type: bact_phase_affinity
 - channel_axis: None
 - gpu_available: True

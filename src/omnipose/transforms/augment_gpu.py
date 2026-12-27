@@ -74,7 +74,7 @@ from ocdkit.array import border_indices
 SIMPLEX_DIMS = (2, 3, 4)
 
 # 2 * dim * area / boundary-pixel count, times this, matches ocdkit.measure.diameters on warped crops
-# (median ratio 0.905 on the 2D phase set, 1.01 on the 3D light-sheet set).
+# (median ratio 0.905 on the 2D phase set, 1.01 on the simulated 3D set).
 DIAM_GAIN = {2: 0.9, 3: 1.0}
 
 # Share of the GPU memory the source cache may use (GpuSourceCache default budget). Images beyond it are not

@@ -35,7 +35,7 @@ ROOT = Path(os.environ.get("OMNI_DATA_ROOT", Path.home() / "DataDrive"))
 OUT = Path(os.environ.get("ARCH_SUITE_OUT", HERE.parents[1] / "outputs" / "arch_suite" / "runs"))
 
 _RODS = os.environ.get("OMNI_RODS3D_ROOT", "~/3d_seg_datasets")
-_SIM3D = os.environ.get("OMNI_SIM3D_ROOT", "~/sim3d")      # simulated light-sheet exports
+_SIM3D = os.environ.get("OMNI_SIM3D_ROOT", "~/sim3d")      # simulated 3D sets
 DATASETS = {
     # gold standard 2D phase contrast (published bact_phase train/test split)
     "phase": dict(train="omnipose_all/phase/train_sorted", val="omnipose_all/phase/test_sorted",
@@ -46,7 +46,7 @@ DATASETS = {
     # A separate key so runs on the clean split never share a name with the earlier leaked "fluor" runs.
     "fluordd": dict(train="omnipose_all/fluor/train_sorted", val="omnipose_all/fluor/test_sorted",
                     dim=2, nchan=1, nclasses=2, batch_size=32, lr=0.2, symmetry_weight=1.0),
-    # true 3D: packed rods, light-sheet (BCM3D 2.0 simulations + experimental volumes).
+    # true 3D: packed rods (BCM3D 2.0 simulations + experimental volumes).
     # Settings follow the June 2026 run (lr 0.1, batch 2, no symmetry term); the crop is
     # 32 x 128 x 128 instead of 24 x 128 x 128 so half-resolution trunks divide evenly.
     # Validation = 4 volumes held out of the training folder (2 E. coli, 2 S. oneidensis),
@@ -57,7 +57,7 @@ DATASETS = {
                    holdout=("ec_7_", "ec_9_", "so_9_", "so_10_"),
                    dim=3, nchan=1, nclasses=3, batch_size=2, lr=0.1, symmetry_weight=0.0,
                    tyx=(32, 128, 128)),
-    # Simulated light-sheet volumes (sim3d, v3: sparse "wide" + dense monolayer rods,
+    # Simulated volumes (sim3d, v3: sparse "wide" + dense monolayer rods,
     # 160 x 224 x 224). Ground truth is exact, so high-IoU Jaccard is meaningful in 3D.
     # Crop/batch follow the earlier 3D training on this data (64^3, batch 4). Validation
     # uses a 64-plane slab around the cells of each test volume so that un-tiled inference
@@ -78,8 +78,8 @@ DATASETS = {
                     val=f"{_SIM3D}/training_export_488psf_v5/test",
                     one_level_down=False, dim=3, nchan=1, nclasses=2, batch_size=4, lr=0.1,
                     symmetry_weight=0.0, tyx=(64, 64, 64), val_slab=64),
-    # WebGPU light-sheet set: physics-settled masks from wgpu_sim.html (collision-checked), re-rendered with the
-    # measured sheared 488 PSF. This is the data of the 488 PSF light-sheet model.
+    # WebGPU set: physics-settled masks from wgpu_sim.html (collision-checked), re-rendered with the
+    # measured sheared 488 PSF. This is the data of the 488 PSF model.
     # v3, v4 and v5 above came from a Python prototype with no collision check and should not be used.
     "sim3dwgpu": dict(train=f"{_SIM3D}/training_export_488psf/train",
                       val=f"{_SIM3D}/training_export_488psf/test",

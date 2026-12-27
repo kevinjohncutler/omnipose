@@ -4,7 +4,7 @@ December 2026. This page is for people who change the trainer, the losses, or th
 
 Scores are the Jaccard index (JI), TP / (TP + FP + FN) per image at a given intersection over union (IoU), averaged over
 images with equal weight. "Tolerant" scores ignore errors of one pixel at the boundary (`scripts/arch_suite/tolerant.py`).
-Unless noted, 2D means phase-contrast bacteria (148 test images), and 3D means simulated light-sheet rods (8 test volumes).
+Unless noted, 2D means phase-contrast bacteria (148 test images), and 3D means simulated 3D images of rods (8 test volumes).
 
 ## Defaults and the evidence for them
 
@@ -73,7 +73,7 @@ Its predictions rotate and flip exactly with the image. It has far fewer paramet
 
 ### In 3D it merges fewer touching cells
 
-Simulated light-sheet rods, 8 volumes with 1990 cells. "Matched" counts cells at IoU 0.5.
+Simulated 3D images of rods, 8 volumes with 1990 cells. "Matched" counts cells at IoU 0.5.
 
 Trained on the first, flawed labels (see below):
 
