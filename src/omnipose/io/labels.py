@@ -65,13 +65,12 @@ def get_label_files(img_names, label_filter='_cp_masks', img_filter='', ext=None
             nfound = np.sum(found)
             
             if nfound == 0:
-                io_logger.warning('No TIF, TIFF, PNG, NPY, or NPZ labels of type {} found for image {}.'.format(label_filter, b))
+                io_logger.warning('no label file "{1}{0}" (tif, png, npy, or npz) for image {1}'.format(label_filter, b))
             else:
                 idx = np.nonzero(found)[0][0]
                 label_paths.append(paths[idx])
                 if nfound > 1:
-                    io_logger.warning("""Multiple labels of type {} also 
-                    found for image {}. Deferring to {} label.""".format(label_filter, b, extensions[idx]))
+                    io_logger.warning('several "{}" label files for image {}, using the {} one'.format(label_filter, b, extensions[idx]))
             
         
     else:
@@ -390,7 +389,7 @@ def save_masks(images, masks, flows, file_names, png=True, tif=False,
         else:
             png = False 
             tif = True
-            io_logger.warning('found more than 65535 masks in each image, cannot save PNG, saving as TIF')
+            io_logger.warning('more than 65,535 masks do not fit in a PNG file, saving TIF instead')
     
     if tif:
         exts.append('.tif')

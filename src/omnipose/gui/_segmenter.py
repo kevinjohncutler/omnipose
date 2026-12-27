@@ -9,20 +9,21 @@ from __future__ import annotations
 
 import base64
 import io
-import sys as _sys
 import threading
 import time
-import traceback as _tb
 from typing import Optional, Sequence
 
 from .imports import *
 from imageio import v2 as imageio
 
+from ..logger import get_logger
+
+_log = get_logger("omnipose.gui")
+
 
 def _log_unexpected(label: str) -> None:
     """Log an unexpected exception traceback (issue #8: silent swallowing)."""
-    print(f"[_segmenter] unexpected error in {label}:", file=_sys.stderr)
-    _tb.print_exc(file=_sys.stderr)
+    _log.exception("unexpected error in %s", label)
 
 
 def _as_label_array(x: Any) -> np.ndarray:
@@ -128,9 +129,9 @@ class Segmenter:
                 import omnipose.core  # noqa: F401
                 import omnipose.utils  # noqa: F401
                 self._modules_preloaded = True
-                print("[viewer] segmenter module preload completed", flush=True)
+                _log.debug("modules loaded")
             except Exception as exc:  # pragma: no cover - diagnostics only
-                print(f"[viewer] segmenter module preload failed: {exc}", flush=True)
+                _log.warning("module preload failed: %s", exc)
             finally:
                 self._preload_thread = None
 
@@ -241,8 +242,7 @@ class Segmenter:
         if needs_fallback:
             if fallback_image is None:
                 raise RuntimeError("cached flows missing and no image available; cannot resegment")
-            import sys as _sys
-            print(f"[resegment] {reason}; falling back to full segment", file=_sys.stderr)
+            _log.debug("%s: segmenting again from the image", reason)
             return self.segment(fallback_image, settings=settings, **overrides)
 
         with self._eval_lock:
@@ -650,7 +650,7 @@ class Segmenter:
         )
         relabeled = np.asarray(relabeled, dtype=np.int32)
         if relabeled.size == 0 or int(np.max(relabeled)) == 0:
-            print('[relabel_from_affinity] WARNING: empty relabel result; returning original mask')
+            _log.warning('the edited graph has no cells left: the masks stay as they were')
             return mask_int
         return relabeled
 

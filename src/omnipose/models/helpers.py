@@ -32,7 +32,7 @@ def _download(url, path, waits=(2, 10, 30, 60)):
             after = (e.headers or {}).get("Retry-After") or ""
             # never sooner than our own wait: an overloaded server can answer "Retry-After: 0"
             wait = max(wait, min(int(after), 60)) if after.isdigit() else wait
-            models_logger.warning("The model server answered %s (%s). Trying again in %d s", e.code, e.reason, wait)
+            models_logger.warning("the model server answered %s (%s), trying again in %d s", e.code, e.reason, wait)
             time.sleep(wait)
 
 
@@ -41,8 +41,7 @@ def cache_model_path(basename):
     url = f'{_MODEL_URL}/{basename}'
     cached_file = os.fspath(MODEL_DIR.joinpath(basename))
     if not os.path.exists(cached_file):
-        models_logger.info('Downloading: "{}" to {}\n'.format(url, cached_file))
-        print(url, cached_file)
+        models_logger.info(f'downloading {basename} to {cached_file}')
         _download(url, cached_file)
     return cached_file
 
@@ -215,7 +214,7 @@ def resolve_pretrained_model(
     if config["warn_bad_path"]:
         models_logger.warning(f"no model file at {pretrained_model[0]}, using {config['model_name']} instead")
     if config["model_name"] is not None:
-        models_logger.info(f">>{config['model_name']}<< model set to be used")
+        models_logger.info(f"model {config['model_name']}")
         pretrained_model = [
             model_path(config["model_name"], j, use_torch) for j in config["model_indices"]
         ]

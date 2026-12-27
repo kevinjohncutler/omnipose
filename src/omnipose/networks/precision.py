@@ -14,7 +14,7 @@ def _lock_cuda_precision(device):
     if _ALLOW_TF32_ENV:
         if not _CUDA_PRECISION_LOCKED:
             core_logger.info(
-                "CELLPOSE_OMNI_ALLOW_TF32 set; leaving CUDA TF32/autotune enabled for benchmarking."
+                "CELLPOSE_OMNI_ALLOW_TF32 is set: CUDA uses TF32"
             )
             _CUDA_PRECISION_LOCKED = True
         return
@@ -47,18 +47,35 @@ def _lock_cuda_precision(device):
             pass
 
     _CUDA_PRECISION_LOCKED = True
-    core_logger.info('Enforcing deterministic FP32 CUDA kernels for reproducibility.')
+    core_logger.debug('CUDA in full precision with deterministic kernels')
+
+
+_told = None
+
+
+def _tell(text):
+    """Say which device is used, once until it changes."""
+    global _told
+    if text != _told:
+        _told = text
+        core_logger.info(text)
+
+
+def _gpu_name(device):
+    if device.type == 'cuda' and torch.cuda.is_available():
+        return torch.cuda.get_device_name(device)
+    return 'the Apple GPU' if device.type == 'mps' else 'the GPU'
 
 
 def assign_device(gpu=True, gpu_number=None):
     device, gpu_available = get_device(gpu_number)
     if gpu and gpu_available:
-        core_logger.info('Using GPU.')
+        _tell(f'using {_gpu_name(device)}')
         _lock_cuda_precision(device)
     elif gpu and not gpu_available:
-        core_logger.info('No GPU available or pytorch not configured, using CPU.')
+        _tell('no GPU found, using the processor')
         device = torch_CPU
     else:
-        core_logger.info('Using CPU.')
+        _tell('using the processor')
         device = torch_CPU
     return device, gpu_available

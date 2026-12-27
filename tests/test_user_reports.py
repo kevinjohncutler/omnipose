@@ -329,3 +329,24 @@ def test_3d_model_on_a_2d_image_says_so_116(shape):
         model.eval([np.random.default_rng(0).random(shape, np.float32)])
     masks, _ = model.eval([np.random.default_rng(0).random((16, 40, 50), np.float32)])
     assert masks[0].shape == (16, 40, 50)
+
+
+def test_training_log_has_the_details_and_the_terminal_does_not(tmp_path):
+    import logging
+
+    from omnipose.models.train import _TrainLog
+    shown = []
+    log = logging.getLogger("omnipose.test_training_log")
+    log.setLevel(logging.INFO)
+    log.propagate = False
+    keep = logging.Handler()
+    keep.emit = lambda record: shown.append(record.getMessage())
+    log.addHandler(keep)
+    run_log = _TrainLog(tmp_path / "train.log", {}, [log, log])
+    log.debug("a detail")
+    log.info("a message")
+    run_log.close("finished")
+    log.debug("later")
+    text = (tmp_path / "train.log").read_text()
+    assert shown == ["a message"] and log.level == logging.INFO and not log.filters
+    assert text.count("a detail") == text.count("a message") == 1 and "later" not in text

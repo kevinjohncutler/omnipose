@@ -1,11 +1,14 @@
 """Segmentation scores: IoU matching, average precision, aggregated Jaccard index, and boundary scores."""
 from .imports import *
+from ..logger import get_logger
 
 from ocdkit.measure import (
     label_overlap as _label_overlap,
     intersection_over_union as _intersection_over_union,
     true_positive as _true_positive,
 )
+
+core_logger = get_logger('omnipose.core')
 
 
 def _circle_mask(radius):
@@ -165,7 +168,7 @@ def flow_error(maski, dP_net, use_gpu=False, device=None):
         ND flows produced from the predicted masks
     """
     if dP_net.shape[1:] != maski.shape:
-        print('ERROR: net flow is not same size as predicted masks')
+        core_logger.error('the flow of the network and the masks differ in size')
         return
 
     # flows predicted from estimated masks

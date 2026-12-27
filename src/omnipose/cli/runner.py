@@ -2,16 +2,16 @@
 from __future__ import annotations
 
 import random
+import time
 
 import matplotlib
 import numpy as np
-from tqdm import tqdm
 import torch
 
 from .imports import *
 from .. import io, models, utils
 from ..gpu import seed_all, get_device
-from ..logger import TqdmToLogger
+from ..logger import progress
 from ..utils import Result
 from .parser import get_arg_parser
 
@@ -129,13 +129,11 @@ def _run_evaluation(args) -> None:
     cellpose_model = np.any([args.pretrained_model == s for s in models.CP_MODELS])
     if args.diameter == 0:
         diameter = None if cellpose_model else model.diam_mean
-        logger.info("Estimating diameter for each image" if diameter is None else "Using model diam_mean")
     else:
         diameter = args.diameter
-        logger.info("Using diameter %s for all images", diameter)
 
-    tqdm_out = TqdmToLogger(logger, level=logging.INFO)
-    for image_name in tqdm(image_names, file=tqdm_out):
+    start, cells = time.time(), 0
+    for image_name in progress(image_names, "segment"):
         image = io.imread(image_name)
         masks, flows = model.eval(
             image,
@@ -181,6 +179,7 @@ def _run_evaluation(args) -> None:
                 cutoff=0.0,
             )
             utils.fastremap.renumber(masks, in_place=True)
+        cells += int(np.count_nonzero(utils.fastremap.unique(masks)))
 
         if not args.no_npy:
             io.masks_flows_to_seg(image, masks, flows, diameter, image_name, channels)
@@ -207,13 +206,15 @@ def _run_evaluation(args) -> None:
                 channel_axis=args.channel_axis,
                 channels=channels,
             )
+    logger.info("%d cells in %d image%s, %.1f s", cells, len(image_names), "s" * (len(image_names) != 1), time.time() - start)
+    logger.info("results in %s", args.savedir or args.dir)
 
 
 def _run_training(args) -> None:
     if args.tyx is not None:
         args.tyx = tuple(int(s) for s in args.tyx.split(","))
     if args.batch_size is not None and args.batch_size < 2:
-        logger.warning("Batch size %s is too small; using 2 instead.", args.batch_size)
+        logger.warning("batch size %s is too small, using 2", args.batch_size)
         args.batch_size = 2
     device, _gpu_available = models.assign_device(args.use_gpu, args.gpu_number)
     norm_type = "batch"
@@ -281,9 +282,9 @@ def _run_training(args) -> None:
     )
     model.pretrained_model = cpmodel_path
     if save_path is None:
-        logger.info("Model trained without saving checkpoints")
+        logger.info("trained, not saved")
     else:
-        logger.info("Model trained and saved to %s", cpmodel_path)
+        logger.info("saved %s", cpmodel_path)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -309,7 +310,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.add_model:
         path = models.add_model(args.add_model)
         name = os.path.basename(path)
-        logger.info("Model added: use it with --pretrained_model %s, OmniModel(model_type=%r), or in the viewer", name, name)
+        logger.info("model added: use it with --pretrained_model %s, OmniModel(model_type=%r), or in the viewer", name, name)
     elif args.train:
         _run_training(args)
     else:

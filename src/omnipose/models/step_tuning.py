@@ -155,7 +155,7 @@ def choose(net, shape, autocast, device, steps, channels_last=None, compile=None
     start = dict(timed)
     if compile is not True:
         if measure and any(_name(False, o) not in timed for o in orders):
-            log.info(">>>> Timing the memory orders for this GPU and network (once, a few seconds)")
+            log.info("timing the memory orders for this GPU and network (once, a few seconds)")
             timed = _measure(net, shape, autocast, device, [(False, o) for o in orders], timed)
         best = _fastest(timed, [(False, o) for o in orders])
         long = best is not None and timed[_name(*best)] * steps >= COMPILE_SECONDS
@@ -163,12 +163,12 @@ def choose(net, shape, autocast, device, steps, channels_last=None, compile=None
         long = True
     consider = can_compile and compile is not False and long
     if consider and measure and any(_name(True, o) not in timed for o in orders):
-        log.info(">>>> Timing torch.compile for this GPU and network (once, a few minutes; the run reuses the compiled code)")
+        log.info("timing torch.compile for this GPU and network (once, a few minutes; the run reuses the compiled code)")
         timed = _measure(net, shape, autocast, device, [(True, o) for o in orders], timed)
     if timed != start:
         _save(key, timed)
     candidates = ([] if compile is True else [(False, o) for o in orders]) + ([(True, o) for o in orders] if consider else [])
     best = _fastest(timed, candidates)
     if best is not None:
-        log.info(">>>> Training %s (%s)", _name(*best), "; ".join(f"{k} {v * 1e3:.0f} ms" for k, v in timed.items() if v))
+        log.info("training %s (%s)", _name(*best), "; ".join(f"{k} {v * 1e3:.0f} ms" for k, v in timed.items() if v))
     return best

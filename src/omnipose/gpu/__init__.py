@@ -11,7 +11,7 @@ import platform
 
 from ..logger import get_logger
 
-gpu_logger = get_logger('gpu', color='#ff0055')
+gpu_logger = get_logger('omnipose.gpu')
 
 # ARM-specific GUI workaround (must run before torch import)
 if 'arm' in platform.processor():

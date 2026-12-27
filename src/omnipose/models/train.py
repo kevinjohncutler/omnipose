@@ -287,7 +287,7 @@ def train(self, train_data, train_labels, train_links=None,
     if lazy:
         # Single fast pass: compute per-image per-channel normalization params
         # (reads each file once, discards array, keeps ~2 floats/channel/image).
-        models_logger.info(f'>>>> Lazy data loading: computing norm params from {len(train_data)} files...')
+        models_logger.debug(f'Lazy data loading: computing norm params from {len(train_data)} files...')
         norm_params = data.norm.compute_norm_params(
             train_data,
             channel_axis=channel_axis,
@@ -309,7 +309,7 @@ def train(self, train_data, train_labels, train_links=None,
             normalize,
             self.dim, self.omni)
 
-        models_logger.info('No precomputing flows with Omnipose. Computed during training.')
+        models_logger.debug('No precomputing flows with Omnipose. Computed during training.')
 
         # format_labels for any image without a link file (lazy mode does this in workers)
         for i, (labels, links) in enumerate(zip(train_labels, train_links)):
@@ -500,11 +500,11 @@ def _use_autocast(self, requested):
     weak = self.device.type == 'cuda' and _NO_TENSOR_CORES.search(torch.cuda.get_device_name(self.device))
     if requested is not None:
         if requested and weak:
-            models_logger.warning('>>>> mixed precision is unreliable on this GPU (no tensor cores): watch for a NaN loss')
+            models_logger.warning('mixed precision is unreliable on this GPU (no tensor cores): watch for a NaN loss')
         return bool(requested)
     use = self.dim == 3 and self.device.type == 'cuda' and not weak
     if use:
-        models_logger.info('>>>> 3D on an NVIDIA GPU: training with mixed precision (do_autocast=False for fp32)')
+        models_logger.info('3D on an NVIDIA GPU: training with mixed precision (do_autocast=False for fp32)')
     return use
 
 
@@ -569,7 +569,7 @@ def _use_channels_last(self, requested):
     """Resolve train(channels_last=...): None picks the measured faster order; only 2D and 3D on CUDA."""
     if self.dim not in (2, 3) or self.device.type != 'cuda':
         if requested:
-            models_logger.warning('>>>> channels_last ignored: needs 2D or 3D on an NVIDIA GPU')
+            models_logger.warning('channels_last ignored: needs 2D or 3D on an NVIDIA GPU')
         return False
     if requested is not None:
         return bool(requested)
@@ -722,7 +722,7 @@ def _finish_step(self, loss):
     if _loss_not_finite(self, loss):
         if self.autocast:
             raise _HalfOverflow("Non-finite loss during training step")
-        core_logger.error("Non-finite loss detected during training step")
+        core_logger.error("the loss is not finite")
         raise RuntimeError("Non-finite loss during training step")
     scaler = self.scaler if self.autocast else None
     if scaler:
@@ -853,7 +853,7 @@ class _GraphedStep:
                 m.scaler.update(m.scaler.get_scale() / m.scaler.get_backoff_factor())
                 raise _HalfOverflow("Non-finite loss during training step")
             if loss_bad:
-                core_logger.error("Non-finite loss detected during training step")
+                core_logger.error("the loss is not finite")
                 raise RuntimeError("Non-finite loss during training step")
             if grad_bad:
                 raise RuntimeError("Non-finite gradient detected during training step")
@@ -862,7 +862,7 @@ class _GraphedStep:
 
     def _capture(self, x, lbl, symmetry_weight):
         m = self.model
-        models_logger.info(f'>>>> capturing a CUDA graph for the training step at input {tuple(x.shape)}')
+        models_logger.debug(f'capturing a CUDA graph for the training step at input {tuple(x.shape)}')
         m.optimizer.zero_grad(set_to_none=True)   # backward in the graph allocates .grad, then overwrites it
         m.net.train()
         sx, sl = x.clone(), lbl.clone()
@@ -918,7 +918,7 @@ def _resolve_gpus(self, gpus):
         return None
     if self.device.type != 'cuda' or not torch.cuda.is_available():
         if gpus != 1:
-            models_logger.warning(f'>>>> gpus={gpus} ignored: the model is not on an NVIDIA GPU')
+            models_logger.warning(f'gpus={gpus} ignored: the model is not on an NVIDIA GPU')
         return None
     home = self.device.index if self.device.index is not None else torch.cuda.current_device()
     n_avail = torch.cuda.device_count()
@@ -926,7 +926,7 @@ def _resolve_gpus(self, gpus):
         n = int(gpus)
         ids = [home] + [i for i in range(n_avail) if i != home][:max(0, n - 1)]
         if len(ids) < n:
-            models_logger.warning(f'>>>> gpus={n} requested, only {len(ids)} available; using {ids}')
+            models_logger.warning(f'gpus={n} requested, only {len(ids)} available; using {ids}')
     else:
         ids = []
         for g in gpus:
@@ -1026,7 +1026,7 @@ def _train_distributed(self, train_kwargs, devices):
     train_kwargs = dict(train_kwargs)
     backend = 'nccl' if dist.is_available() and dist.is_nccl_available() else 'gloo'
     if backend != 'nccl' and train_kwargs.get('cuda_graph'):
-        models_logger.warning('>>>> cuda_graph ignored: multi-GPU graphs need NCCL (Linux)')
+        models_logger.warning('cuda_graph ignored: multi-GPU graphs need NCCL (Linux)')
         train_kwargs['cuda_graph'] = False
     env_old = os.environ.get('TORCH_NCCL_ASYNC_ERROR_HANDLING')
     if train_kwargs.get('cuda_graph'):
@@ -1035,7 +1035,7 @@ def _train_distributed(self, train_kwargs, devices):
     home_device, home_current = self.device, torch.cuda.current_device()
     dev0 = torch.device('cuda', devices[0])
     port = _free_port()
-    models_logger.info(f'>>>> DistributedDataParallel on {world} GPUs {devices} ({backend}), batch_size '
+    models_logger.info(f'DistributedDataParallel on {world} GPUs {devices} ({backend}), batch_size '
                        f'{train_kwargs.get("batch_size")} per GPU, {world * train_kwargs.get("batch_size", 0)} total')
     helper = _helper_copy(self)
     ctx = tmp.get_context('spawn')
@@ -1055,7 +1055,7 @@ def _train_distributed(self, train_kwargs, devices):
                 for p in procs:
                     if p.exitcode not in (None, 0) and p not in failed:
                         failed.append(p)
-                        models_logger.error(f'>>>> DDP helper process {p.pid} exited with code {p.exitcode}; '
+                        models_logger.error(f'DDP helper process {p.pid} exited with code {p.exitcode}; '
                                             'aborting the process group')
                         _abort_group()
         threading.Thread(target=watch, daemon=True).start()
@@ -1203,7 +1203,7 @@ def _set_optimizer(self, learning_rate, momentum, weight_decay, SGD=False, fused
         import torch_optimizer as optim # for RADAM optimizer
         self.optimizer = optim.RAdam(groups, lr=learning_rate, betas=(0.99, 0.999), #changed to .95
                                     eps=1e-08, weight_decay=weight_decay)
-        core_logger.info('>>> Using RAdam optimizer')
+        core_logger.debug('RAdam optimizer')
         self.optimizer.current_lr = learning_rate
 
 
@@ -1354,7 +1354,7 @@ class _TrainLog:
     """One small, human-readable log per training run, next to the saved model files.
 
     Contents: a header line with every training argument, the model settings, and the git commit;
-    the trainer's log messages (warnings, saves, setup) as they happen; and one compact line per
+    the trainer's log messages as they happen, with the details that the terminal does not show; and one compact line per
     logged epoch with the learning rate, the mean loss, and the mean of every loss term. Epoch lines
     are written every epoch for the first ``dense`` epochs, then every ``every``-th epoch and the
     last, so a 4000-epoch run stays well under 100 KB. The terminal's per-epoch progress line is
@@ -1371,10 +1371,31 @@ class _TrainLog:
         self.handler = logging.StreamHandler(self.f)
         self.handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s', '%H:%M:%S'))
         self.handler.addFilter(lambda rec: not str(rec.getMessage()).startswith(
-            ('Train epoch', '>>>> Loss history saved')))     # replaced by the epoch lines / redundant
-        self.loggers = loggers
-        for lg in loggers:
-            lg.addHandler(self.handler)
+            ('epoch ', 'Loss history saved')))     # replaced by the epoch lines / redundant
+        self.loggers = {id(lg): lg for lg in loggers}.values()
+        self.undo = []
+        for lg in self.loggers:
+            self._attach(lg)
+
+    def _attach(self, lg):
+        """Record every message of ``lg``, while the other handlers get what they got before."""
+        import logging
+        level, shown = lg.level, lg.getEffectiveLevel()
+
+        def details(rec):
+            if rec.levelno >= shown:
+                return True
+            self.handler.handle(rec)
+            return False
+        lg.setLevel(logging.DEBUG)
+        lg.addFilter(details)
+        lg.addHandler(self.handler)
+
+        def undo():
+            lg.setLevel(level)
+            lg.removeFilter(details)
+            lg.removeHandler(self.handler)
+        self.undo.append(undo)
 
     def epoch(self, epoch, n_epochs, lr, loss, terms, seconds):
         if epoch < self.dense or epoch % self.every == 0 or epoch == n_epochs - 1:
@@ -1382,8 +1403,8 @@ class _TrainLog:
             self.f.write(f'epoch {epoch} lr={lr:.4g} loss={loss:.5g} {parts} sec={seconds:.1f}\n')
 
     def close(self, status):
-        for lg in self.loggers:
-            lg.removeHandler(self.handler)
+        for undo in self.undo:
+            undo()
         self.f.write(f'# {status} {datetime.datetime.now().isoformat(timespec="seconds")}\n')
         self.f.close()
 
@@ -1394,7 +1415,7 @@ def _save_loss_history(self, path):
     if hasattr(self, 'loss_history'):
         with open(path, 'w') as f:
             json.dump(self.loss_history, f)
-        core_logger.info(f'>>>> Loss history saved to {path}')
+        core_logger.debug(f'Loss history saved to {path}')
 
 
 # Restored defaults. Need to make sure rescale is properly turned off and omni turned on when using CLI. 
@@ -1422,7 +1443,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
             num_workers = min(4, max(1, (os.cpu_count() or 4) // 2))
         else:
             num_workers = 0
-        core_logger.info(f'>>>> num_workers auto-detected: {num_workers}')
+        core_logger.debug(f'num_workers auto-detected: {num_workers}')
 
     # Snapshot all resolved _train_net arguments for run.json (written later,
     # once save_path + netstr are known).
@@ -1459,7 +1480,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     if lr_scale != 1.0:
         self.learning_rate = np.asarray(self.learning_rate, dtype=float) * lr_scale
         self.learning_rate_const = float(self.learning_rate_const) * lr_scale   # what the LR log line reports
-        models_logger.info(f'>>>> learning rate x {lr_scale:g} for this network (tied weights; peak '
+        models_logger.debug(f'learning rate x {lr_scale:g} for this network (tied weights; peak '
                            f'{float(np.max(self.learning_rate)):.4g})')
 
     self.batch_size = batch_size
@@ -1484,7 +1505,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         if any(v % 8 != 0 for v in tyx):
             old_tyx = tyx
             tyx = tuple(((v + 7) // 8) * 8 for v in tyx)
-            core_logger.warning(f'Rounded up tyx from {old_tyx} to {tyx} to ensure divisibility by 8')
+            core_logger.warning(f'crop size {old_tyx} rounded up to {tyx}, a multiple of 8')
     else:
         # Default tyx assignment: divisible by 8
         if self.dim == 2:
@@ -1495,8 +1516,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     # compute average cell diameter
     if do_rescale:
         if train_links is not None:
-            core_logger.warning("""WARNING: rescaling not updated for multi-label objects. 
-                                Check rescaling manually for the right diameter.""")
+            core_logger.warning("rescaling does not know multi-label objects: check the diameter")
             
         _lazy_labels = len(train_labels) > 0 and isinstance(train_labels[0], (str, os.PathLike))
         if _lazy_labels:
@@ -1513,7 +1533,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
             diam_test[diam_test<5] = 5.
         scale_range = 1.5
 
-        core_logger.info('>>>> median diameter set to = %d'%self.diam_mean)
+        core_logger.debug('median diameter set to = %d'%self.diam_mean)
     else:
         diam_train = np.ones(len(train_labels), np.float32)
         scale_range = 2.0
@@ -1524,22 +1544,17 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         nchan = len(norm_params[0]) if norm_params else 1
     else:
         nchan = train_data[0].shape[0]
-    core_logger.info('>>>> training network with %d channel input <<<<'%nchan)
-    core_logger.info('>>>> LR: %0.5f, batch_size: %d, weight_decay: %0.5f'%(self.learning_rate_const, 
-                                                                            self.batch_size, weight_decay))
-    
-    if test_data is not None:
-        core_logger.info(f'>>>> ntrain = {nimg}, ntest = {len(test_data)}')
-    else:
-        core_logger.info(f'>>>> ntrain = {nimg}')
-    
+    held = f' and {len(test_data)} to test' if test_data is not None else ''
+    core_logger.info(f"training on {nimg} image{'s' * (nimg != 1)}{held}: {self.n_epochs} epochs, batch {self.batch_size}, "
+                     f"crops {' x '.join(map(str, tyx))}, learning rate {float(self.learning_rate_const):g}")
+
     # ------------------------------------------------------------------ #
     # ndtorch's kernels (a class swap of the layers: same modules, parameters, and state_dict), undone after training
     # ------------------------------------------------------------------ #
     self._ndtorch = _use_ndtorch(self, ndtorch)
     if self._ndtorch:
         _ndtorch_layers(self.net)
-        models_logger.info('>>>> Training with ndtorch kernels (ndtorch=False for PyTorch\'s)')
+        models_logger.debug('Training with ndtorch kernels (ndtorch=False for PyTorch\'s)')
 
     # ------------------------------------------------------------------ #
     # Optional: compile model with torch.compile (persists after training)
@@ -1560,14 +1575,14 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     self.channels_last = _use_channels_last(self, channels_last)
     if self.channels_last:
         self.net.to(memory_format=_channels_last_format(self.dim))
-        models_logger.info('>>>> channels-last training (NHWC / NDHWC activations and filters)')
+        models_logger.debug('channels-last training (NHWC / NDHWC activations and filters)')
     self._set_optimizer(self.learning_rate[0], momentum, weight_decay, SGD)
     self._set_criterion()
 
     compile = _use_compile(self, compile, steps)
     if compile:
         models_logger.info(
-            '>>>> Compiling model with torch.compile. '
+            'compiling the network with torch.compile. '
             'The first run with these settings takes up to a minute to start; the result is kept in %s. '
             'compile=False (--no-compile) switches it off.', cache_dir
         )
@@ -1581,10 +1596,10 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     # (DataParallel would disable the graphs; gpus=N is the multi-GPU path that keeps them).
     _unwrap_dp_after_training = False
     if getattr(self, 'n_gpu', 1) > 1 and _ddp is None and gpus is None and cuda_graph:
-        models_logger.info('>>>> DataParallel auto-calibration skipped (cuda_graph); use gpus=N for multi-GPU training')
+        models_logger.debug('DataParallel auto-calibration skipped (cuda_graph); use gpus=N for multi-GPU training')
     elif getattr(self, 'n_gpu', 1) > 1 and _ddp is None and gpus is None and not isinstance(self.net, nn.DataParallel):
         models_logger.info(
-            f'>>>> Calibrating DataParallel ({self.n_gpu} GPUs) at batch={batch_size}, tyx={tyx}...'
+            f'calibrating DataParallel ({self.n_gpu} GPUs) at batch={batch_size}, tyx={tyx}...'
         )
         _calib_net = self.net._orig_mod if hasattr(self.net, '_orig_mod') else self.net
         use_dp, t1, tdp = _calibrate_data_parallel(
@@ -1592,7 +1607,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         )
         if use_dp:
             models_logger.info(
-                f'>>>> DataParallel engaged: 1-GPU {t1:.1f}ms → {self.n_gpu}-GPU {tdp:.1f}ms per batch'
+                f'DataParallel engaged: 1-GPU {t1:.1f}ms → {self.n_gpu}-GPU {tdp:.1f}ms per batch'
                 f' ({t1/tdp:.2f}x speedup)'
             )
             self.net = nn.DataParallel(self.net, device_ids=_dp_device_ids(self.device, self.n_gpu))
@@ -1601,7 +1616,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
             px = tyx[0] if tyx else 224
             be_batch = int(round(57 / (t1 / batch_size) * self.n_gpu / (self.n_gpu - 1)))
             models_logger.info(
-                f'>>>> DataParallel skipped: 1-GPU {t1:.1f}ms < {self.n_gpu}-GPU {tdp:.1f}ms at '
+                f'DataParallel skipped: 1-GPU {t1:.1f}ms < {self.n_gpu}-GPU {tdp:.1f}ms at '
                 f'batch={batch_size}, tyx={tyx}. Break-even ≈ batch {be_batch}.'
             )
 
@@ -1616,7 +1631,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                    # which a graph capture cannot do
                    'autograd anomaly detection is on' if torch.is_anomaly_enabled() else None)
         if why_not:
-            models_logger.warning(f'>>>> cuda_graph ignored: {why_not}')
+            models_logger.warning(f'cuda_graph ignored: {why_not}')
             self.cuda_graph = False
         else:
             if SGD:
@@ -1635,7 +1650,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         if self._graphed_steps is not None:
             self._graphed_steps.warmup = _GraphedStep.DDP_WARMUP
             self._graphed_steps.allreduce_in_graph = os.environ.get('OMNIPOSE_DDP_GRAPH', 'full') != 'eager_allreduce'
-            models_logger.info('>>>> CUDA graph with DDP: ' + ('whole step captured (all-reduce and update included)'
+            models_logger.debug('CUDA graph with DDP: ' + ('whole step captured (all-reduce and update included)'
                                if self._graphed_steps.allreduce_in_graph else
                                'forward and backward captured, all-reduce and update eager'))
 
@@ -1648,12 +1663,12 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
             try:
                 _simplex_batched()
             except ImportError as exc:
-                models_logger.warning(f'>>>> batched GPU augmentation is off, crops are augmented one by one: {exc}')
+                models_logger.warning(f'batched GPU augmentation is off, crops are augmented one by one: {exc}')
                 gpu_augment = False
     gpu_augment = bool(gpu_augment)
     if gpu_augment:
         if self.device.type not in ('cuda', 'mps'):
-            models_logger.warning('>>>> gpu_augment ignored: not on a GPU')
+            models_logger.warning('gpu_augment ignored: not on a GPU')
             gpu_augment = False
 
     t0 = time.time()
@@ -1681,7 +1696,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         except Exception as _exc:  # noqa: BLE001 - a log must never stop training
             core_logger.warning(f'Could not open the training log: {_exc}')
     elif is_main:
-        core_logger.warning('WARNING: no save_path given, model not saving')
+        core_logger.warning('no save_path given: the model is not saved')
 
     ksave = 0
     rsc = 1.0 # initialize, redefiled below
@@ -1692,7 +1707,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     # Log nimg_per_epoch (DataLoader handles shuffling via CyclingRandomBatchSampler)
     if nimg_per_epoch is None or nimg > nimg_per_epoch:
         nimg_per_epoch = nimg
-    core_logger.info(f'>>>> nimg_per_epoch = {nimg_per_epoch}')
+    core_logger.debug(f'nimg_per_epoch = {nimg_per_epoch}')
             
     if self.autocast:
         self.scaler = GradScaler(self.device.type)
@@ -1745,7 +1760,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         _data_placeholder = [None] * len(train_data)
         _labels_placeholder = [None] * len(train_labels)
         training_set = data.train.train_set(_data_placeholder, _labels_placeholder, train_links, **kwargs)
-        core_logger.info(f'>>>> Lazy loading: {len(train_data)} image files, zero main-process RAM.')
+        core_logger.debug(f'Lazy loading: {len(train_data)} image files, zero main-process RAM.')
     elif num_workers > 0:
         # Eager arrays, multi-worker: pack into shared memory pools.
         # Uses only 2 file descriptors total; spawn workers attach by name.
@@ -1756,12 +1771,12 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         kwargs['data_pool'] = data_pool
         kwargs['label_pool'] = label_pool
         total_mb = (data_pool._shm.size + label_pool._shm.size) / 1024**2
-        core_logger.info(f'>>>> Shared memory: {len(train_data)} images packed into 2 segments ({total_mb:.1f} MB, zero-copy).')
+        core_logger.debug(f'Shared memory: {len(train_data)} images packed into 2 segments ({total_mb:.1f} MB, zero-copy).')
         training_set = data.train.train_set(train_data, train_labels, train_links, **kwargs)
     else:
         training_set = data.train.train_set(train_data, train_labels, train_links, **kwargs)
 
-    core_logger.info(">>>> Using torch dataloader with {} worker(s). Flows computed on GPU in main process.".format(num_workers))
+    core_logger.debug("Using torch dataloader with {} worker(s). Flows computed on GPU in main process.".format(num_workers))
 
     # CyclingRandomBatchSampler pre-generates all indices using np.random.seed(0)
     # to match the omnipose manual batching path when num_workers=0
@@ -1797,14 +1812,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     steps_per_epoch = len(batch_sampler)
     loader_iter = iter(train_loader)
 
-    # for debugging
-    current_time = datetime.datetime.now()
-    formatted_time = current_time.strftime('%H:%M:%S')
-    core_logger.info('>>>> Start time: {}'.format(formatted_time))
-    
-    de = 1 # epoch print interval
-    epoch0 = 0
-    epochtime = np.zeros(self.n_epochs)
+    said = 0.0            # when an epoch was last reported: at most one line in 2 s, every epoch is in the training log
 
     try:
         for epoch in range(self.n_epochs):
@@ -1856,34 +1864,6 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                 for _k, _v in (getattr(self, '_last_raw_losses', None) or {}).items():
                     term_sums[_k] = term_sums.get(_k, 0.0) + _v
 
-            # print('inds',sorted(inds), np.unique(np.diff(np.array(sorted(inds)))))
-            tic = time.time()
-            epochtime[epoch] = tic
-            if epoch % de == 0:
-                core_logger.info(
-                    ("Train epoch: {} | "
-                    "Time: {:.2f}min | "
-                    "last epoch: {:.2f}s | "
-                     # "batch size: {} | "
-                    "<sec/epoch>: {:.2f}s | "
-                    "<sec/batch>: {:.2f}s | "
-                    "<Last batch Loss>: {:.6f} | "
-                    "<Epoch Loss>: {:.6f}").
-                    strip().
-                    format(epoch, # epoch index
-                           (tic-t0) / 60, # absolute time spent in minutes
-                           0 if epoch==epoch0 else (tic-toc) / (epoch-epoch0), # time spent in this epoch
-                           # nbatch,
-                           # (tic-t0) / (epoch+1), # average time per epoch
-                           0 if epoch==epoch0 else (
-                               np.mean(np.diff(epochtime[max(0,epoch-3):max(1,epoch)]))
-                               if len(epochtime[max(0,epoch-3):max(1,epoch)]) > 1 else 0.0
-                           ),
-                           np.mean(datatime[-3:]) if datatime else 0.0, # average time spent loading fata for last 3 epochs
-                           train_loss, #/batch_size, # average loss over this batch
-                           lsum/nsum) # average loss over this epoch
-                )
-            epoch0 = epoch
             toc = time.time() # end of batch
 
             # Compute and log epoch-level loss: one history entry and one log line per epoch, with the
@@ -1899,8 +1879,12 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
                 self.loss_history['test_epoch'].append(epoch)
                 self.loss_history['test_loss'].append(test_loss)
                 term_means = dict(term_means, test_loss=test_loss)      # one more value in the epoch's log line
-                core_logger.info(f'Test epoch: {epoch} | <Test Loss>: {test_loss:.6f} | <Epoch Loss>: {epoch_avg_loss:.6f}')
                 toc = time.time()
+            tested = f"  test {term_means['test_loss']:.4f}" if 'test_loss' in term_means else ''
+            if tested or epoch in (0, self.n_epochs - 1) or time.time() - said > 2:
+                said = time.time()
+                core_logger.info(f"epoch {epoch + 1:>{len(str(self.n_epochs))}}/{self.n_epochs}  loss {epoch_avg_loss:.4f}{tested}  "
+                                 f"{(said - t_epoch) / max(steps_per_epoch, 1):.2f} s/batch  {(said - t0) / 60:.1f} min")
             if _train_log is not None:
                 _train_log.epoch(epoch, self.n_epochs, float(self.learning_rate[epoch]), epoch_avg_loss,
                                  term_means, time.time() - t_epoch)
@@ -1942,7 +1926,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
 
                         file_name = os.path.join(file_path, file_name)
                         ksave += 1
-                        core_logger.info(f'saving network parameters to file://{file_name}')
+                        core_logger.debug(f'saving network parameters to {file_name}')
 
                         _bare_net(self.net).save_model(file_name)
 
@@ -1966,10 +1950,10 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
         if _ddp is not None:
             self.ddp_param_drift = _ddp_param_drift(self)
             if self.ddp_param_drift > 0:
-                models_logger.warning(f'>>>> ranks out of sync after training: max parameter difference '
+                models_logger.warning(f'ranks out of sync after training: max parameter difference '
                                       f'{self.ddp_param_drift:.3g}')
             elif is_main:
-                models_logger.info('>>>> DDP ranks in sync after training (identical parameters)')
+                models_logger.debug('DDP ranks in sync after training (identical parameters)')
 
     finally:
         # Runs on both normal exit and exception — ensures workers and shm are always released.
@@ -2032,7 +2016,7 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
 
     if _unwrap_dp_after_training:
         self.net = self.net.module
-        models_logger.info('>>>> DataParallel unwrapped after training.')
+        models_logger.debug('DataParallel unwrapped after training.')
 
     # Unwrap torch.compile after training. Eval sees variable image sizes
     # which would trigger ~60s recompilations per unique shape — not worth it
@@ -2040,6 +2024,6 @@ def _train_net(self, train_data, train_labels, train_links, test_data=None, test
     #   model.net = torch.compile(model.net)
     if compile and hasattr(self.net, '_orig_mod'):
         self.net = self.net._orig_mod
-        models_logger.info('>>>> torch.compile unwrapped after training (eval uses eager).')
+        models_logger.debug('torch.compile unwrapped after training (eval uses eager).')
 
     return file_name

@@ -241,16 +241,11 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
                               'and channels ({}) of model.'.format(self.dim, self.nchan))
 
     if verbose:
-        models_logger.info('Evaluating with flow_threshold %0.2f, mask_threshold %0.2f'
-                           % (mask_kwargs.get("flow_threshold", 0.4), mask_threshold))
-        if omni:
-            models_logger.info(f'using omni model, cluster {mask_kwargs.get("cluster", False)}')
+        models_logger.info(f'flow_threshold {mask_kwargs.get("flow_threshold", 0.4)}, mask_threshold {mask_threshold}')
 
     # --- Model loading and rescale_factor ---
     if not model_loaded and isinstance(self.pretrained_model, list) and not net_avg and not loop_run:
         net = self.net.module if isinstance(self.net, nn.DataParallel) else self.net
-        if verbose:
-            models_logger.info('network initialized.')
         net.load_model(self.pretrained_model[0], cpu=(not self.gpu))
 
     self.batch_size = batch_size
@@ -465,7 +460,7 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
 
     nimg_total = len(net_output) if net_output is not None else len(x)
     yf_keep = _NetOutput() if return_net_output else None
-    progress_bar = tqdm(total=nimg_total, disable=not show_progress)
+    progress_bar = progress(None, 'segment', total=nimg_total, **({} if show_progress else {'disable': True}))
     for yf_list, inds in _network_outputs():
         nimg = len(yf_list)
         if yf_keep is not None:
@@ -565,7 +560,7 @@ def eval(self, x, batch_size=8, channels=None, channel_axis=None,
 
     # Stitch 2D masks into 3D volume when requested
     if stitch_threshold > 0 and len(masks) > 1:
-        models_logger.info(f'stitching {len(masks)} planes using stitch_threshold={stitch_threshold:0.3f}')
+        models_logger.info(f'stitching {len(masks)} planes, stitch_threshold {stitch_threshold:g}')
         masks = utils.stitch3D(np.array(masks), stitch_threshold=stitch_threshold)
     else:
         masks = _safe_array(masks)
@@ -630,7 +625,7 @@ class _GraphedForward:
             return sy.clone()
 
     def _capture(self, x, amp):
-        models_logger.info(f'>>>> capturing a CUDA graph for the eval forward at input {tuple(x.shape)}')
+        models_logger.debug(f'capturing a CUDA graph for input {tuple(x.shape)}')
         sx = x.clone()
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph, pool=self.pool, stream=self.side, capture_error_mode='thread_local'):

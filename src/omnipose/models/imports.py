@@ -37,6 +37,6 @@ from ..io import imread, check_dir
 from ..data.eval import eval_set as EvalSet
 from ocdkit.utils.kwargs import split_kwargs, base_kwargs, split_kwargs_for
 
-from .logging import models_logger, core_logger, tqdm_out
+from .logging import models_logger, core_logger, progress, tqdm_out
 
 from ..utils import Result

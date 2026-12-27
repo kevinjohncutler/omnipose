@@ -206,12 +206,12 @@ class OmniModel:
             self.net = EquivariantUnetND(self.nbase, self.nclasses, group=group, eq_width=eq_width,
                                          fixed_axes=fixed_axes, backend=eq_backend, **net_kwargs).to(self.device)
             self.group, self.eq_width = self.net.group, self.net.eq_width
-            models_logger.info(f'equivariant u-net config: group {self.group} ({self.net.gb.G} orientations), '
+            models_logger.debug(f'equivariant u-net: group {self.group} ({self.net.gb.G} orientations), '
                                f'features {self.net.features}, nclasses {self.nclasses}, dim {self.dim}')
         elif self.arch == 'unet':
             self.group = self.eq_width = None
             self.net = UnetND(self.nbase, self.nclasses, **net_kwargs).to(self.device)
-            models_logger.info(f'u-net config: {self.nbase, self.nclasses, self.dim}')
+            models_logger.debug(f'u-net: features {self.nbase}, nclasses {self.nclasses}, dim {self.dim}')
         else:
             raise ValueError(f"arch must be 'unet' or 'eq-unet', got {self.arch!r}")
 
@@ -242,8 +242,8 @@ class OmniModel:
         # only when calibration shows it's faster than single-GPU at the given batch/image size).
         self.n_gpu = torch.cuda.device_count() if (self.gpu and torch.cuda.is_available()) else 1
         if self.n_gpu > 1:
-            models_logger.info(
-                f'Detected {self.n_gpu} GPU(s). DataParallel will be auto-calibrated at training time '
+            models_logger.debug(
+                f'{self.n_gpu} GPUs. DataParallel will be auto-calibrated at training time '
                 'unless train() gets gpus= (gpus=N trains with DistributedDataParallel) or cuda_graph.'
             )
             
