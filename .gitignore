@@ -172,3 +172,6 @@ docs/examples/mono_channel_3D_*.ipynb
 docs/examples/mono_channel_bact-*.ipynb
 docs/examples/mono_channel_bact_*.ipynb
 docs/examples/spacetime*.ipynb
+docs/examples/benchmark_*.ipynb
+docs/examples/gemini-*.ipynb
+docs/examples/gpt-*.ipynb
