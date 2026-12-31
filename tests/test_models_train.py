@@ -77,14 +77,13 @@ def test_train_calls_train_net_and_filters(monkeypatch, caplog):
     model = make_model()
 
     train_data = [np.zeros((1, 8, 8), np.float32)]
-    train_labels = [np.zeros((8, 8), np.int32)]
+    train_labels = [np.eye(8, dtype=np.int32)]
     train_links = [None]
 
     def fake_reshape(train_data, train_labels, test_data, test_labels, channels, channel_axis, normalize, dim, omni):
         return train_data, train_labels, test_data, test_labels, True
 
     monkeypatch.setattr(train_mod.transforms, "reshape_train_test", fake_reshape)
-    monkeypatch.setattr(train_mod.core, "labels_to_flows", lambda *args, **kwargs: [np.zeros((4, 8, 8))])
     monkeypatch.setattr(train_mod.ncolor, "format_labels", lambda x: x)
 
     called = {}
@@ -113,14 +112,15 @@ def test_train_calls_train_net_and_filters(monkeypatch, caplog):
     assert out == "model-path"
     assert called["do_rescale"] is True
     assert called["channels"] is None
-    assert called["train_data"] == train_data
+    assert np.array_equal(called["train_data"], train_data)
+    assert len(called["test_labels"]) == len(called["test_links"]) == 1
 
 
 def test_train_run_test_false_and_remove(monkeypatch):
     model = make_model()
-    train_data = [np.zeros((1, 8, 8), np.float32)]
-    train_labels = [np.zeros((8, 8), np.int32)]
-    train_links = [None]
+    train_data = [np.zeros((1, 8, 8), np.float32)] * 2
+    train_labels = [np.eye(8, dtype=np.int32), np.diag(np.arange(8))]
+    train_links = [None, None]
 
     def fake_reshape(train_data, train_labels, test_data, test_labels, channels, channel_axis, normalize, dim, omni):
         return train_data, train_labels, test_data, test_labels, False
@@ -153,6 +153,7 @@ def test_train_run_test_false_and_remove(monkeypatch):
 
     assert out == "model-path"
     assert called["test_labels"] is None
+    assert len(called["train_data"]) == 1 and called["train_labels"][0].max() == 7      # the image with one mask is left out
 
 
 def test_train_step_symmetry_and_grad_check(monkeypatch):
@@ -219,7 +220,8 @@ def test_train_step_autocast_branch(monkeypatch):
         def __exit__(self, *_args):
             return False
 
-    monkeypatch.setattr(train_mod, "autocast", lambda: DummyCtx())
+    # autocast is called with the device type (and dtype); the real one requires it
+    monkeypatch.setattr(train_mod, "autocast", lambda *args, **kwargs: DummyCtx())
 
     # add a param with no grad to hit the None-grad branch
     for p in model.net.parameters():
@@ -292,11 +294,13 @@ def test_train_net_manual_batching(monkeypatch, tmp_path):
     test_links = [None]
 
     _patch_manual_train_helpers(monkeypatch)
+    monkeypatch.setattr(train_mod, "_TestLoss", lambda *_args: lambda: 0.5)
 
     model._train_step = lambda *_args, **_kwargs: torch.tensor(1.0)
 
     out = train_mod._train_net(
         model,
+        graph_aug=False,  # these stand-ins replace the label route's augmentation and flows
         train_data=train_data,
         train_labels=train_labels,
         train_links=train_links,
@@ -323,6 +327,7 @@ def test_train_net_manual_batching(monkeypatch, tmp_path):
 
     assert out is not None
     assert model.net.saved
+    assert model.loss_history["test_loss"] == [0.5]
 
 
 def test_train_net_dataloader_branch(monkeypatch, tmp_path):
@@ -371,6 +376,7 @@ def test_train_net_dataloader_branch(monkeypatch, tmp_path):
                 yield self.collate_fn([self.dataset[batch]])
 
     monkeypatch.setattr(train_mod.data.train, "train_set", DummyDataset)
+    monkeypatch.setattr(train_mod, "_TestLoss", lambda *_args: lambda: 0.5)
     monkeypatch.setattr(torch.utils.data, "DataLoader", DummyLoader)
     monkeypatch.setattr(torch.multiprocessing, "set_start_method", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(train_mod.core.diam, "diameters", lambda *_args, **_kwargs: 10.0)
@@ -414,6 +420,7 @@ def test_train_net_lr_schedule_large_epochs(monkeypatch):
     with pytest.raises(RuntimeError, match="stop"):
         train_mod._train_net(
             model,
+            graph_aug=False,  # these stand-ins replace the label route's augmentation and flows
             train_data=[np.zeros((1, 8, 8), np.float32)],
             train_labels=[np.zeros((8, 8), np.int32)],
             train_links=[None],
@@ -438,12 +445,35 @@ def test_train_net_lr_schedule_large_epochs(monkeypatch):
             timing=False,
         )
 
+@pytest.mark.parametrize("n", [251, 300, 500, 4000])
+def test_long_run_learning_rate_is_unchanged(n):
+    """Over 250 epochs: warmup, peak, and a halving every 10 epochs, value for value as it always was."""
+    old = np.append(np.linspace(0, 0.2, 10), 0.2 * np.ones(n - 100))
+    for _ in range(10):
+        old = np.append(old, old[-1] / 2 * np.ones(10))
+    np.testing.assert_array_equal(train_mod._learning_rates(0.2, n), old)
+
+
+@pytest.mark.parametrize("n", [1, 2, 10, 11, 12, 20, 50, 100, 240, 250])
+def test_short_run_learning_rate_falls_before_the_end(n):
+    """A short run must not stop at the full rate: the network it leaves then depends on its last few steps."""
+    lr = train_mod._learning_rates(0.2, n)[:n]
+    assert len(lr) == n and lr.max() <= 0.2
+    np.testing.assert_array_equal(lr[:10], np.linspace(0, 0.2, 10)[:n])     # the warmup is untouched
+    if n > 10:
+        assert lr[-1] < 0.2 and (np.diff(lr[9:]) <= 0).all()
+    if n >= 50:
+        assert (lr == 0.2).sum() >= n // 3 and np.isclose(lr[-1], 0.2 / 2 ** 10)
+    np.testing.assert_array_equal(train_mod._learning_rates(0.2, n, SGD=False), np.full(n, 0.2))
+
+
 def test_train_net_lr_list(monkeypatch):
     model = make_model()
     _patch_manual_train_helpers(monkeypatch)
     model._train_step = lambda *_args, **_kwargs: torch.tensor(1.0)
     train_mod._train_net(
         model,
+        graph_aug=False,  # these stand-ins replace the label route's augmentation and flows
         train_data=[np.zeros((1, 8, 8), np.float32)],
         train_labels=[np.zeros((8, 8), np.int32)],
         train_links=[None],
@@ -475,6 +505,7 @@ def test_train_net_lr_scalar_non_sgd(monkeypatch):
     model._train_step = lambda *_args, **_kwargs: torch.tensor(1.0)
     train_mod._train_net(
         model,
+        graph_aug=False,  # these stand-ins replace the label route's augmentation and flows
         train_data=[np.zeros((1, 8, 8), np.float32)],
         train_labels=[np.zeros((8, 8), np.int32)],
         train_links=[None],
@@ -506,6 +537,7 @@ def test_train_net_tyx_default_3d(monkeypatch):
     model._train_step = lambda *_args, **_kwargs: torch.tensor(1.0)
     train_mod._train_net(
         model,
+        graph_aug=False,  # these stand-ins replace the label route's augmentation and flows
         train_data=[np.zeros((1, 8, 8, 8), np.float32)],
         train_labels=[np.zeros((8, 8, 8), np.int32)],
         train_links=[None],
@@ -617,3 +649,43 @@ def test_train_net_invalid_inputs():
             tyx=[8, 8],
             timing=False,
         )
+
+
+def test_autocast_default_is_mixed_precision_for_3d_cuda_only(monkeypatch):
+    import types
+    import torch
+    from omnipose.models.train import _use_autocast
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda d=None: "NVIDIA GeForce RTX 4090")
+    m = lambda dim, dev: types.SimpleNamespace(dim=dim, device=torch.device(dev))
+    assert _use_autocast(m(3, 'cuda'), None) is True
+    assert _use_autocast(m(2, 'cuda'), None) is False
+    assert _use_autocast(m(3, 'cpu'), None) is False
+    assert _use_autocast(m(3, 'mps'), None) is False
+    assert _use_autocast(m(3, 'cuda'), False) is False
+    assert _use_autocast(m(2, 'cpu'), True) is True
+
+
+def test_train_with_ndtorch_layers():
+    """train(ndtorch=True) trains with ndtorch's layers and leaves a plain PyTorch network with the same keys behind."""
+    ndtorch = pytest.importorskip("ndtorch")
+    import torch.nn as nn
+    from gpu_device import DEV
+    if DEV.type == "cpu":
+        pytest.skip("needs a GPU")
+    model = OmniModel(gpu=True, pretrained_model=False, model_type=None, net_avg=False, use_torch=True, dim=2, nchan=1, nclasses=4, omni=True, logits=True)
+    keys = list(model.net.state_dict())
+    seen, fused = [], []
+    def look(*a, **k):
+        seen.append({type(m).__module__ for m in model.net.modules() if isinstance(m, (nn.Conv2d, nn.BatchNorm2d))})
+        fused.append(sum(type(m).__name__ == "FusedBlock" for m in model.net.modules()))
+    model._epoch_callback = look
+    lab = np.zeros((96, 96), np.int32); lab[10:40, 10:30] = 1; lab[50:80, 40:80] = 2
+    before = model.net.output[2].weight.detach().cpu().clone() if hasattr(model.net, "output") else None
+    model.train([(lab > 0).astype(np.float32)] * 4, [lab] * 4, [None] * 4, channels=None, channel_axis=None, normalize=True, save_path=None, n_epochs=2,
+                batch_size=2, num_workers=0, min_train_masks=0, tyx=(64, 64), ndtorch=True)
+    assert seen and all(s == {"ndtorch.layers"} for s in seen)
+    assert all(n > 0 for n in fused) == hasattr(ndtorch, "fuse")
+    assert not any(type(m).__name__ == "FusedBlock" for m in model.net.modules())
+    assert {type(m).__module__.split(".")[0] for m in model.net.modules() if isinstance(m, (nn.Conv2d, nn.BatchNorm2d))} == {"torch"}
+    assert list(model.net.state_dict()) == keys
+    assert before is None or not torch.equal(before, model.net.output[2].weight.detach().cpu())

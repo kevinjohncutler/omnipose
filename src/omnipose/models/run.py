@@ -1,9 +1,10 @@
+"""Network inference: run the network on whole images, tiles, or orthogonal planes."""
 from .imports import *
 
 
 # formerly named network
 def run_network(self, x, return_conv=False, to_numpy=True):
-    """convert imgs to torch and run network model and return numpy"""
+    """Convert imgs to torch, run the network, and return its output and style, as numpy arrays by default."""
     X = self._to_device(x)
     self.net.eval()
     with torch.no_grad():
@@ -68,7 +69,7 @@ def _run_tiled(self, imgi, augment=False, normalize=True,
         yf = np.zeros((Lz, self.nclasses, imgi.shape[-2], imgi.shape[-1]), np.float32)
         styles = []
         if ntiles > batch_size:
-            ziterator = trange(Lz, file=tqdm_out)
+            ziterator = progress(range(Lz), 'planes')
             for i in ziterator:
                 yfi, stylei = self._run_tiled(
                     imgi[i],
@@ -84,7 +85,7 @@ def _run_tiled(self, imgi, augment=False, normalize=True,
         else:
             nimgs = max(2, int(np.round(batch_size / ntiles)))
             niter = int(np.ceil(Lz / nimgs))
-            ziterator = trange(niter, file=tqdm_out)
+            ziterator = progress(range(niter), 'planes')
             for k in ziterator:
                 IMGa = np.zeros((ntiles * nimgs, nchan, ly, lx), np.float32)
                 for i in range(min(Lz - k * nimgs, nimgs)):
@@ -158,7 +159,7 @@ def _run_nets(self, img, net_avg=True, augment=False, tile=False, normalize=True
     augment: bool (optional, default False)
         tiles image with overlapping tiles and flips overlapped regions to augment
 
-    tile: bool (optional, default True)
+    tile: bool (optional, default False)
         tiles image to ensure GPU memory usage limited (recommended)
 
     tile_overlap: float (optional, default 0.1)
@@ -194,7 +195,7 @@ def _run_nets(self, img, net_avg=True, augment=False, tile=False, normalize=True
     else:
         for j in range(len(self.pretrained_model)):
             if j > 0:
-                print("multi model averaging not working correctly, contact Kevin")
+                core_logger.warning("averaging several models does not work correctly")
                 net = self.net.module if isinstance(self.net, nn.DataParallel) else self.net
                 net.load_model(self.pretrained_model[j], cpu=(not self.gpu))
 
@@ -234,9 +235,6 @@ def _run_net(self, imgs,
     --------------
 
     imgs: array [Ly x Lx x nchan] or [Lz x Ly x Lx x nchan]
-
-    rsz: float (optional, default 1.0)
-        resize coefficient(s) for image
 
     augment: bool (optional, default False)
         tiles image with overlapping tiles and flips overlapped regions to augment
@@ -370,7 +368,7 @@ def _run_3D(self, imgs, rsz=1.0, anisotropy=None, net_avg=True,
         shape = xsl.shape
         if rescaling[p] is not None and rescaling[p] != 1.0:
             xsl = transforms.resize_image(xsl, rsz=rescaling[p])
-        core_logger.info("running %s: %d planes of size (%d, %d)" % (sstr[p], shape[0], shape[1], shape[2]))
+        core_logger.debug("%s: %d planes of size (%d, %d)" % (sstr[p], shape[0], shape[1], shape[2]))
         y, style = self._run_nets(
             xsl,
             net_avg=net_avg,

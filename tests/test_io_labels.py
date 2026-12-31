@@ -307,7 +307,7 @@ def test_save_masks_png_overflow_warning(tmp_path):
     assert (tmp_path / "imgOverflow_cp_masks.tif").exists()
 
 
-def test_save_masks_png_error_for_3d(tmp_path):
+def test_save_masks_png_becomes_tif_for_3d(tmp_path):
     img = np.zeros((2, 8, 8), dtype=np.uint8)
     masks = np.zeros((2, 8, 8), dtype=np.uint16)
     masks[:, 2:6, 2:6] = 1
@@ -316,12 +316,8 @@ def test_save_masks_png_error_for_3d(tmp_path):
         np.zeros((2, 2, 8, 8), dtype=np.float32),
     ]
     out = tmp_path / "img3d.tif"
-    try:
-        save_masks(img, masks, flows, str(out), png=True, tif=False)
-    except ValueError:
-        assert True
-    else:
-        assert False, "Expected ValueError for 3D PNG outputs"
+    save_masks(img, masks, flows, str(out), png=True, tif=False)
+    assert [p.name for p in tmp_path.iterdir()] == ["img3d_cp_masks.tif"]
 
 
 def test_save_masks_list_input(tmp_path):

@@ -1,5 +1,4 @@
-"""Segmentation quality metrics (F1, IoU, AP) and the training-loss
-implementation."""
+"""Segmentation quality metrics (F1, IoU, AP) and the training loss."""
 
 from ..pkg import enable_submodules
 

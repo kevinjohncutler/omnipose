@@ -1,3 +1,4 @@
+"""Loss terms used for training."""
 from __future__ import annotations
 from .imports import *
 from .imports import _get_affinity_torch
@@ -52,7 +53,7 @@ class WeightedMSELoss(torch.nn.Module):
   
         
 def nearest_interp_batched(vf, points):
-    """Correct ND nearest-neighbour sampling of a batched vector field.
+    """Correct ND nearest-neighbor sampling of a batched vector field.
 
     Parameters
     ----------
@@ -77,7 +78,10 @@ def nearest_interp_batched(vf, points):
     so every component is sampled at the correct ND location.
     """
     B, D, *dims = vf.shape
-    idx = [torch.clamp(points[:, k], 0, dims[k] - 1).round().long() for k in range(D)]
+    # NaN first: clamp keeps NaN, and NaN.long() is a huge negative index on CUDA, which fires a device-side assert
+    # in gather and kills training (a non-finite flow prediction under AMP did this at epoch 2786 of a 4000-epoch
+    # run). Mapped to 0, the step's loss is still non-finite, so the scaler or the finite check skips the step.
+    idx = [torch.clamp(torch.nan_to_num(points[:, k], nan=0.0), 0, dims[k] - 1).round().long() for k in range(D)]
     strides = [1] * D
     for k in range(D - 2, -1, -1):
         strides[k] = strides[k + 1] * dims[k + 1]
@@ -120,11 +124,11 @@ class AffinityLoss(torch.nn.Module):
     def forward(self, flow_pred, dist_pred, flow_gt, dist_gt,
                 mode='foreground', 
                 mask_threshold=0,  # zero defines background vs foreground
-                random_frac=0.5, 
-                seed=None):
-        """
-        Compute affinity, Euler, and boundary losses between predicted and ground-truth
-        flow / distance fields.
+                random_frac=0.5,
+                seed=None,
+                hard_graph=False,
+                weight=None):
+        """Compute affinity, Euler, and boundary losses between predicted and ground-truth fields.
 
         Parameters
         ----------
@@ -132,21 +136,28 @@ class AffinityLoss(torch.nn.Module):
             Predicted flow field, shape (B, C, H, W).
         dist_pred : torch.Tensor
             Predicted distance field.
-        flow_gt   : torch.Tensor
+        flow_gt : torch.Tensor
             Ground-truth flow field.
-        dist_gt   : torch.Tensor
+        dist_gt : torch.Tensor
             Ground-truth distance field.
         mode : str, optional
             Pixel-selection mode:
 
-            - ``'foreground'`` (default) — use foreground derived from distance fields.
-            - ``'all'`` — ignore distance fields; integrate over every pixel.
-            - ``'random'`` — use foreground plus a random subset of background
+            - ``'foreground'`` (default): use foreground derived from distance fields.
+            - ``'all'``: ignore distance fields; integrate over every pixel.
+            - ``'random'``: use foreground plus a random subset of background
               pixels. Fraction controlled by *random_frac*.
+        mask_threshold : float, default 0
+            Distance at or above which a pixel is foreground.
         random_frac : float, optional
             Fraction of total pixels to sample when `mode == 'random'`. Range 0-1.
         seed : int or None, optional
             Seed for torch's RNG when sampling random pixels.
+        hard_graph : bool, default False
+            Also compute the affinity and boundary losses, for logging. They have zero gradient, so training
+            uses only the Euler loss; when False they are returned as 0.
+        weight : torch.Tensor, optional
+            Per-pixel weight ``(B, *spatial)`` of the Euler loss.
         """
 
 
@@ -183,7 +194,8 @@ class AffinityLoss(torch.nn.Module):
         initial_points = torch.stack(mesh, dim = 0)
         initial_points = initial_points.repeat(init_shape).float()
 
-        coords = torch.nonzero(foreground,as_tuple=True)
+        # (an unused torch.nonzero(foreground) stood here: it synced the GPU every step and, having a
+        # data-dependent shape, blocked CUDA graph capture of the training step)
 
         # cell_px = (Ellipsis,)+coords[-self.dim:]
         # if niter is None:
@@ -211,6 +223,15 @@ class AffinityLoss(torch.nn.Module):
 
         fp_pred, fp_gt = torch.chunk(final_points_all, 2, dim=0)
 
+        if not hard_graph:
+            # The hard affinity graph is built from yes/no tests, so lossA and lossB derived from it
+            # have exactly zero gradient; building it costs memory and time on every step. Training
+            # uses only the Euler term. Pass hard_graph=True to compute lossA and lossB for logging.
+            zero = torch.zeros((), device=fp_pred.device)
+            # weight (B, *spatial), optional: per-pixel weight for the Euler endpoint error
+            w_e = None if weight is None else weight.unsqueeze(1)
+            return zero, self.MSE(fp_pred, fp_gt, w_e), zero
+
         ags = []
         fps = []
         bds = []
@@ -230,7 +251,9 @@ class AffinityLoss(torch.nn.Module):
                                                 )
             ags.append(affinity_graph*1.0)
 
-            csum = torch.sum(affinity_graph, axis=1)
+            # affinity_graph is (S, B, *spatial): sum over the S neighbor directions to count
+            # each pixel's connections. (Summing axis 1 counted images in the batch instead.)
+            csum = torch.sum(affinity_graph, axis=0)
             bds.append(1.0*torch.logical_and(csum<(3**self.dim-1), csum>=self.dim))
         
         # lossA = self.BCE(*ags)
@@ -250,8 +273,10 @@ class SSL_Norm(torch.nn.Module):
         
     def forward(self,x,y,dist,w,bd): # y is GT, x is predicted 
         eps = 1e-12
-        magX = torch_norm(x,dim=1)
-        magY = torch_norm(y,dim=1)
+        # vector_norm's backward is zero at a zero vector, where sqrt's is infinite (0 * inf = NaN). An
+        # equivariant network predicts exactly zero flow wherever the image is locally symmetric (flat background).
+        magX = torch.linalg.vector_norm(x, dim=1)
+        magY = torch.linalg.vector_norm(y, dim=1)
         denom = torch.multiply(magX,magY)
         # dot = torch.sum(torch.stack([x[:,k]*y[:,k] for k in range(x.shape[1])],dim=1),dim=1)
         dot = (x * y).sum(dim=1)
@@ -307,7 +332,10 @@ class SSL_Norm(torch.nn.Module):
         # weighting the normloss above high makes things 1 everywhere, not good
         # NL = torch.mean(torch.square(magX/5-(magX>0).float())) + 
         NL = self.MSE(magX, magY)                           # unweighted magnitude error
-        SSL = self.WMSE(cossq, torch.ones_like(cossq), w)   # weighted orientation error
+        # sine squared of the angle, 1 - cos^2 (a squared error of cos^2 would give its square, sin^4).
+        # A flow that points exactly backward costs nothing, on purpose: a boundary drawn one pixel over reverses the
+        # flow in between, so labels may vary by about a pixel. Other loss terms set the direction.
+        SSL = ((1 - cossq) * w).mean()
         # sel = torch.where(bd)
         # SSL = torch.mean((1-cossq[sel]))
         
@@ -376,9 +404,9 @@ class SSL_Norm(torch.nn.Module):
 
 
 class DerivativeLoss(torch.nn.Module):
-    """
-    Computes the mean-squared error between spatial gradients of the
-    prediction `y` and ground-truth `Y`, restricted to the masked region and
+    """Mean-squared error between the spatial gradients of prediction and ground truth.
+
+    Compares the gradients of prediction `y` and ground truth `Y`, restricted to the masked region and
     weighted element-wise by `w`.
     """
     def __init__(self):

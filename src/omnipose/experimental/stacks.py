@@ -8,7 +8,9 @@ from ..transforms.imports import rescale, safe_divide
 
 def normalize_stack(vol, mask, bg=0.5, bright_foreground=None,
                     subtractive=False, iterations=1, equalize_foreground=1, quantiles=[0.01, 0.99]):
-    """Adjust image stacks so background is
+    """Adjust image stacks to an even background.
+
+    The background is made
     (1) consistent in brightness and
     (2) brought to an even average via semantic gamma normalization.
     """

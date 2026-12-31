@@ -1,14 +1,12 @@
-"""ocdkit.viewer plugin for Omnipose / omnipose.
+"""ocdkit.viewer plugin for Omnipose.
 
 Wraps the in-package :class:`omnipose.gui._segmenter.Segmenter` and
 exposes it through the generic :class:`ocdkit.viewer.SegmentationPlugin`
 contract. Discovered via the ``ocdkit.plugins`` entry point in
-``omnipose/setup.py``::
+``pyproject.toml``::
 
-    entry_points={
-        ...
-        "ocdkit.plugins": ["omnipose = omnipose.gui:plugin"],
-    }
+    [project.entry-points."ocdkit.plugins"]
+    omnipose = "omnipose.gui:plugin"
 
 A user with both ``omnipose`` and ``ocdkit`` installed can launch the
 viewer with ``python -m ocdkit.viewer serve`` and the Omnipose pane appears
@@ -20,6 +18,8 @@ this plugin and imports omnipose modules only as runtime dependencies.
 
 from __future__ import annotations
 
+import threading
+
 from .imports import *
 from ocdkit.viewer import SegmentationPlugin, WidgetSpec
 
@@ -27,13 +27,16 @@ from ocdkit.viewer import SegmentationPlugin, WidgetSpec
 # Lazy module-level singleton — instantiating the Segmenter triggers heavy
 # imports (torch, omnipose.models). We defer until first run() / warmup.
 _segmenter = None
+_segmenter_lock = threading.Lock()
 
 
 def _get_segmenter():
     global _segmenter
     if _segmenter is None:
-        from ._segmenter import Segmenter
-        _segmenter = Segmenter()
+        with _segmenter_lock:   # (warmup builds it on a thread; a request may race it)
+            if _segmenter is None:
+                from ._segmenter import Segmenter
+                _segmenter = Segmenter()
     return _segmenter
 
 
@@ -46,7 +49,6 @@ def _get_segmenter():
 # share the same source of truth.
 _BUILTIN_MODELS: list[str] = [
     "bact_phase_affinity",
-    "bact_fluor_affinity",
     "bact_phase_omni",
     "bact_fluor_omni",
     "cyto2_omni",
@@ -63,6 +65,15 @@ WIDGETS: list[WidgetSpec] = [
         kind="slider",
         default=-1, min=-1, max=400, step=1,
         help="Flow-following iterations. -1 = auto.",
+        group="Parameters",
+    ),
+    WidgetSpec(
+        name="min_depth",
+        label="depth",
+        kind="slider",
+        default=1.5, min=0.0, max=4.0, step=0.05,
+        help="Pixels move at full speed until this deep in their cell. Higher → fewer merged cells, but thin cells can be cut. "
+             "0 = off. Not used in affinity mode.",
         group="Parameters",
     ),
     WidgetSpec(
@@ -294,7 +305,12 @@ def _clear_cache() -> None:
 
 
 def _warmup(model_id: str) -> None:
-    _get_segmenter().preload_modules_async(delay=0.0)
+    # On a thread: building the Segmenter imports torch (seconds), and the host
+    # calls this during server startup, so it would hold up the first page.
+    threading.Thread(
+        target=lambda: _get_segmenter().preload_modules_async(delay=0.0),
+        name="OmniposeWarmup", daemon=True,
+    ).start()
 
 
 def _relabel_from_affinity(

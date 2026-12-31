@@ -132,6 +132,12 @@ def _expose_submodule_members(pkg_name: str) -> None:
     gateway_names = set()
     if imports_mod is not None:
         gateway_names.update(n for n in dir(imports_mod) if not n.startswith('_'))
+    # Modules whose code lives in ocdkit.segmentation (omnipose.core.masks, ...): what they define belongs to this package
+    for info in pkgutil.iter_modules(pkg.__path__):
+        sub = sys.modules.get(f"{pkg_name}.{info.name}")
+        if getattr(sub, "__name__", "").startswith("ocdkit.segmentation"):
+            gateway_names.update(n for n, o in vars(sub).items()
+                                 if not n.startswith("_") and getattr(o, "__module__", None) == sub.__name__)
     # Also check __init__.py source for direct ocdkit imports
     # (e.g. plot/__init__.py does "from ocdkit.plot import *")
     init_src = getattr(pkg, '__file__', '')

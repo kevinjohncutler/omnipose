@@ -32,4 +32,4 @@ from ocdkit.array.spatial import masks_to_affinity, boundary_to_masks  # canonic
 from ocdkit.array.union_find import cc_union_find as _cc_union_find
 
 from ..logger import get_logger
-core_logger = get_logger('core', color='#5c9edc')
+core_logger = get_logger('omnipose.core')

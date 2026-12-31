@@ -1,20 +1,6 @@
-from .imports import *
+"""The code is in ocdkit.segmentation.niter; this name is the same module."""
+import sys
 
-def get_niter(dists):
-    """
-    Get number of iterations.
+from ocdkit.segmentation import niter as _module
 
-    Parameters
-    --------------
-    dists: ND array, float
-        array of (nonnegative) distance field values
-
-    Returns
-    --------------
-    niter: int
-        number of iterations empirically found to be the lower bound for convergence
-        of the distance field relaxation method
-    """
-    module = get_module(dists)
-    c = module.ceil(module.max(dists) * 1.16) + 1
-    return c.astype(int) if module == np else c.int()
+sys.modules[__name__] = _module

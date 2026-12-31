@@ -14,6 +14,6 @@ I have three thorough tutorials on using Omnipose in a Jupyter notebook. The fir
     examples/mono_channel_3D.ipynb
     
 
-See `settings <settings.html>`__ for more information on algorithm parameters.
+See :doc:`settings` for more information on algorithm parameters.
 
 

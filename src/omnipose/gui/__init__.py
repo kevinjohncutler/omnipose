@@ -1,4 +1,4 @@
-"""omnipose.gui — ocdkit.viewer plugin for Omnipose / omnipose.
+"""ocdkit.viewer plugin for Omnipose.
 
 Hosts the ocdkit plugin shim and an in-package Segmenter wrapper. The full
 GUI machinery lives in ``ocdkit.viewer`` (sibling package); ``ocdkit_plugin.py``
@@ -72,7 +72,6 @@ def _apply_default_sample_env() -> None:
     sample = _find_default_sample()
     if sample is not None:
         os.environ["OCDKIT_VIEWER_SAMPLE_IMAGE"] = str(sample)
-        print(f"[omnipose-gui] default sample: {sample}", flush=True)
 
 
 def _bundled_icon_path() -> Optional[Path]:
@@ -159,8 +158,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         from ocdkit.viewer.segmentation import ACTIVE_PLUGIN
     except ImportError as exc:
         print(
-            "ocdkit is required to launch the viewer. "
-            "Install with: pip install ocdkit",
+            f"The viewer's packages are not installed ({exc}). "
+            "Install them with: pip install 'omnipose[gui]'",
             file=sys.stderr,
         )
         raise SystemExit(1) from exc
@@ -174,8 +173,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         try:
             ACTIVE_PLUGIN.select(plugin.name)
         except KeyError:
-            print(f"[omnipose] could not auto-select plugin {plugin.name!r}",
-                  file=sys.stderr)
+            from ..logger import get_logger
+            get_logger("omnipose.gui").warning("could not select the plugin %r", plugin.name)
 
     title = args.title or None  # empty string falls back to ocdkit default
     icon = args.icon or (str(_bundled_icon_path()) if _bundled_icon_path() else None)

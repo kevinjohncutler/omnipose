@@ -1,0 +1,16 @@
+---
+const route = Astro.locals.starlightRoute;
+const data = route.entry.data as { title: string; sinebow?: number; hideTitle?: boolean };
+const color = data.sinebow != null ? `var(--sinebow${data.sinebow})` : undefined;
+---
+<h1 id="_top" hidden={data.hideTitle} class:list={{ 'omni-path': /^omnipose(\.\w+)*$/.test(data.title) }} style={color ? `color:${color}` : undefined}>{data.title}</h1>
+
+<style>
+	h1 {
+		margin-top: 0;
+		font-size: var(--sl-text-h1);
+		line-height: var(--sl-line-height-headings);
+		font-weight: 600;
+		color: var(--sl-color-white);
+	}
+</style>

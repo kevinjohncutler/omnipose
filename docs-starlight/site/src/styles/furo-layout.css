@@ -1,0 +1,157 @@
+/* Furo layout and typography for Starlight, measured against omnipose.readthedocs.io (Furo) at 1400 px.
+   Shared by every docs site we build; each site's own CSS supplies the palette. Load this AFTER the palette. */
+
+:root {
+	--sl-line-height: 1.5;                       /* Furo body: 16px / 24px */
+	--sl-color-text: var(--sl-color-white);      /* body text at full contrast (Furo: #fff / #000) */
+	/* Furo's sidebar is a translucent gray over the page, so it reads a shade apart from the content */
+	--sl-color-bg-sidebar: color-mix(in srgb, #303030 19%, var(--sl-color-black));
+}
+:root[data-theme='light'] { --sl-color-bg-sidebar: color-mix(in srgb, #eeeeee 60%, var(--sl-color-black)); }
+
+/* phones: compact headings so long titles don't take a whole screen */
+:root { --sl-text-h1: 1.75rem; --sl-text-h2: 1.5rem; --sl-text-h3: 1.25rem; --sl-text-h4: 1.125rem; }
+/* Furo heading sizes (h1 40px, h2 32px) on desktop */
+@media (min-width: 50rem) {
+	:root { --sl-text-h1: 2.5rem; --sl-text-h2: 2rem; --sl-text-h3: 1.5rem; --sl-text-h4: 1.25rem; }
+}
+
+/* headings */
+h1#_top, .sl-markdown-content :is(h1, h2, h3, h4, h5) { font-weight: 700; }
+.sl-markdown-content strong { color: var(--sl-color-white); }
+
+/* title row: no ruled title band; the title sits on the same row as the logo (Furo: h1 top 28px) */
+@media (min-width: 50rem) {
+	.main-pane .content-panel:first-of-type { padding-top: 1.75rem; padding-bottom: 0; }
+	.main-pane .content-panel + .content-panel { border-top: 0; padding-top: 1rem; }
+	h1#_top { margin-top: 0; }
+}
+
+/* sidebar, Furo style: small gray uppercase captions for the top groups, no guide lines, nested groups
+   look like links, the current page is bold text with no highlight block */
+.sidebar-content .top-level > li > details > summary .group-label .large {
+	font-size: var(--sl-text-sm); font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--sl-color-gray-3); }
+.sidebar-content ul ul li { border-inline-start: none !important; }
+.sidebar-content .top-level ul details > summary .group-label .large { font-size: var(--sl-text-sm); font-weight: 400; color: var(--sl-color-gray-2); }
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover { background: transparent; font-weight: 700; color: var(--sl-color-white); }
+/* sidebar items: Furo spacing (14px, 32px rows) */
+.sidebar-content a { padding-block: 0.45rem; line-height: 1.15; }
+
+/* inline code: thin border like Furo */
+.sl-markdown-content :not(pre) > code { border: 1px solid var(--sl-color-hairline); border-radius: 3px; padding: 0.08em 0.2em; }
+
+/* API signatures (starlight-pydocs) wrap instead of running off the edge */
+.sl-markdown-content .pyd-signature, .sl-markdown-content .pyd-signature code, .sl-markdown-content .pyd-signature .pyd-tok {
+	white-space: pre-wrap; overflow-wrap: anywhere; }
+/* API names are headings, not inline code: no border box */
+.sl-markdown-content .pyd-heading code, .sl-markdown-content .pyd-summary-table code { border: 0; }
+/* long names and types wrap instead of widening the page */
+.sl-markdown-content :is(.pyd-heading, .pyd-value-name, .pyd-value-type, .pyd-provenance) { overflow-wrap: anywhere; }
+.sl-markdown-content :is(.pyd-heading, .pyd-provenance) code, .sl-markdown-content .pyd-value-type { white-space: normal; }
+.sl-markdown-content .pyd-heading code { display: inline; }
+.pyd-values dt:empty { display: none; }
+
+/* a table wider than the page scrolls inside itself; a shadow marks the side that hides more of it */
+.sl-markdown-content table:not([class]) {
+	--edge: color-mix(in srgb, var(--sl-color-white) 35%, transparent);
+	background:
+		linear-gradient(to right, var(--sl-color-bg) 30%, transparent) left / 2.5rem 100% no-repeat local,
+		linear-gradient(to left, var(--sl-color-bg) 30%, transparent) right / 2.5rem 100% no-repeat local,
+		radial-gradient(farthest-side at 0 50%, var(--edge), transparent) left / 1rem 100% no-repeat,
+		radial-gradient(farthest-side at 100% 50%, var(--edge), transparent) right / 1rem 100% no-repeat; }
+@media (max-width: 50rem) {
+	.sl-markdown-content table:not([class]) :is(th, td) { padding-inline: 0.5rem; }
+	.sl-markdown-content table:not([class]) :is(th, td):first-child { padding-inline-start: 0; }
+	/* phone menu: groups inside a section at the same size as the links next to them */
+	.sidebar-content .top-level ul details > summary .group-label .large { font-size: var(--sl-text-base); }
+}
+
+/* Previous / next at the bottom of a page: Furo style. A hairline rule, a small gray label, the page
+   title as plain text, no box or shadow. */
+.pagination-links { gap: 1rem; margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(--sl-color-hairline); }
+.pagination-links a {
+	border: 0 !important; box-shadow: none !important; background: transparent !important; border-radius: 0 !important;
+	padding: 0.25rem 0 !important; font-size: var(--sl-text-xs) !important; color: var(--sl-color-gray-3) !important;
+	line-height: 1.35; align-items: center; gap: 0.5rem; }
+.pagination-links a .link-title { font-size: var(--sl-text-sm) !important; color: var(--sl-color-white); font-weight: 500; }
+.pagination-links a:hover .link-title { text-decoration: underline; text-underline-offset: 0.2em; }
+.pagination-links a svg { --sl-icon-size: 1rem !important; color: var(--sl-color-gray-3); }
+
+/* Furo's page geometry (>= 72rem, where the right-hand contents column shows). The sidebar is
+   50% - 26em wide (at least 15em) with its 15em of content pinned to its right edge, so the nav sits next to
+   the article; the article is 46em with 3em gutters; the contents column (15em) follows it. Every page uses
+   the same column, with or without a contents list. Above 97em Furo sets the root font to 110%. */
+@media (min-width: 72rem) {
+	:root {
+		--sl-sidebar-width: max(15rem, calc(50vw - 26rem));
+		--sl-content-width: 46rem;
+		--omni-main-w: min(52rem, calc(100vw - var(--sl-sidebar-width) - 15rem));
+	}
+	:root[data-has-sidebar] .main-pane { width: var(--omni-main-w); --sl-content-margin-inline: 0; }
+	.main-pane .content-panel { padding-inline: 3rem; }
+	.main-pane .sl-container { margin-inline: 0; }
+	.right-sidebar-container { width: 15rem; margin-inline-start: 0; }
+	.right-sidebar-panel .sl-container { width: 12.5rem; max-width: none; }  /* 15em column minus padding; the panel itself is fixed and viewport-wide */
+	/* sidebar content in a 15em column against the sidebar's right edge */
+	.sidebar-pane .sidebar-content { margin-inline-start: calc(var(--sl-sidebar-width) - 15rem); width: 15rem;
+		padding-inline-start: 0.4375rem; padding-top: calc(var(--kh-brand-h) + 0.55rem) !important; }
+	/* Furo nav metrics: captions 16 px and links 28 px in from the column edge, 32 px rows */
+	.sidebar-content .top-level ul li { padding-inline-start: 0.25rem; }
+	.sidebar-content a { padding-block: 0.5rem; line-height: 16px; }
+}
+@media (min-width: 97em) { html { font-size: 110%; } }
+
+/* right-hand contents, Furo style: small gray uppercase label, 12 px entries, the current one bold; no
+   "Overview" entry (Furo lists only the sections) */
+@media (min-width: 72rem) {
+	.right-sidebar-panel { padding: 1.8rem 1rem 1rem 1.5rem; }
+	.right-sidebar-panel h2#starlight__on-this-page {
+		font-size: 0.625rem; font-weight: 400; line-height: 1.15; text-transform: uppercase; color: var(--omni-toc-label);
+		margin-bottom: 0.55rem; }
+	.right-sidebar-panel starlight-toc li:has(> a[href='#_top']) { display: none; }
+	.right-sidebar-panel starlight-toc a { font-size: 0.75rem; line-height: 1.3; padding-block: 0.2rem; padding-inline: calc(1rem * var(--depth, 0)) 0;
+		color: var(--omni-toc-link); }
+	.right-sidebar-panel starlight-toc a:hover { color: var(--sl-color-white); }
+	.right-sidebar-panel starlight-toc a[aria-current='true'] { color: var(--sl-color-white); font-weight: 700; }
+}
+
+/* vertical rhythm, measured on Furo: 12 px between paragraphs, 28 px above a heading and 8 px below it,
+   4 px between list items */
+.sl-markdown-content p + p { margin-top: 0.75rem; }
+.sl-markdown-content * + :is(h2, h3, h4, .sl-heading-wrapper) { margin-top: 1.75rem; }
+.sl-markdown-content :is(h2, h3, h4, .sl-heading-wrapper) + * { margin-top: 0.5rem; }
+.sl-markdown-content :is(ol, ul) > li > :last-child:not(ol, ul) { margin-bottom: 0; }
+.sl-markdown-content li > p + p { margin-top: 0.5rem; }
+
+/* myst-nb "Show code cell source": plain text with a disclosure triangle, no rule or chevron */
+.sl-markdown-content details.nb-hide { border-inline-start: 0; padding-inline-start: 0; }
+.sl-markdown-content details.nb-hide > summary { margin-inline-start: 0; padding-inline-start: 0; font-weight: 400;
+	color: var(--sl-color-white); }
+.sl-markdown-content details.nb-hide > summary::before { content: '\25B6'; -webkit-mask: none; mask: none; background: none;
+	width: auto; height: auto; font-size: 0.6em; vertical-align: 0.2em; margin-inline: 0 0.5em; display: inline-block; transform: none; }
+.sl-markdown-content details.nb-hide[open] > summary::before { content: '\25BC'; transform: none; }
+.sl-markdown-content details.nb-hide[open] > summary { margin-bottom: 0.5rem; }
+details.nb-hide .nb-expanded, details.nb-hide[open] > summary .nb-collapsed { display: none; }
+details.nb-hide[open] > summary .nb-expanded { display: inline; }
+
+/* command-line reference (sphinx-argparse) and definition lists: each flag, then its help indented below it */
+.sl-markdown-content dl.cli-args dt { font-weight: 400; margin-top: 0.75rem; }
+.sl-markdown-content dl.cli-args dd { margin-inline-start: 1.5rem; margin-top: 0.25rem; }
+.sl-markdown-content dl.cli-args dt > p { margin: 0; }
+
+/* Log output saved in the notebooks uses fixed colors picked for a dark background; darken them on white (and lighten purple on black). */
+:root[data-theme='light'] .nb-html [style*='color: #cccccc'],
+:root[data-theme='light'] .nb-html [style*='color: #9e9e9e'],
+:root[data-theme='light'] .nb-html [style*='color: #808080'],
+:root[data-theme='light'] .nb-html [style*='color: #8a8a8a'] { color: #5c5c5c !important; }
+:root[data-theme='light'] .nb-html [style*='color: #00ffff'] { color: #007a87 !important; }
+:root[data-theme='light'] .nb-html [style*='color: #5c9edc'] { color: #2a6ba8 !important; }
+:root[data-theme='light'] .nb-html [style*='color: #00ff00'] { color: #0b7a0b !important; }
+:root[data-theme='light'] .nb-html [style*='color: #ff0000'] { color: #d00000 !important; }
+:root[data-theme='dark'] .nb-html [style*='color: #800080'] { color: #d070d0 !important; }
+
+/* parameter tables: long types and inline code wrap, so the description column always fits */
+.sl-markdown-content .pyd-params :is(.pyd-param-type, .pyd-param-description) code { white-space: normal; overflow-wrap: anywhere; }
+.sl-markdown-content .pyd-params .pyd-param-type { min-width: 7rem; max-width: 13rem; }
+.sl-markdown-content .pyd-params .pyd-param-default code { white-space: normal; }

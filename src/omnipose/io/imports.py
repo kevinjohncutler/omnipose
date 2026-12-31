@@ -28,4 +28,4 @@ from ocdkit.array.morphology import masks_to_outlines  # canonical gateway for o
 
 import matplotlib.pyplot as plt
 
-io_logger = get_logger('io', color='#ff7f0e')
+io_logger = get_logger('omnipose.io')

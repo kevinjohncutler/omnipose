@@ -1,9 +1,9 @@
+"""Evaluation dataset with batching by image shape."""
 from __future__ import annotations
 from collections import defaultdict
 
 import torch
 import numpy as np
-from bioio import BioImage
 
 from .imports import *
 
@@ -41,12 +41,12 @@ class eval_set(torch.utils.data.Dataset):
         """
         Parameters
         ----------
-        data : array, list, or BioImage
+        data : array, list, or bioio.BioImage
             Input images. Can be:
             - numpy array (stack of images)
             - list of numpy arrays (can have different shapes)
             - list of file paths
-            - BioImage object
+            - BioImage object (or any object with its ``get_image_data`` method)
         dim : int
             Spatial dimensionality (2 or 3)
         batch_mode : str, optional
@@ -64,7 +64,7 @@ class eval_set(torch.utils.data.Dataset):
         self.dim = dim
         self.channel_axis = channel_axis
         self.stack = isinstance(self.data, np.ndarray)
-        self.aics = isinstance(self.data, BioImage)
+        self.aics = hasattr(self.data, 'get_image_data')
         self.aics_args = aics_args if aics_args is not None else {}
         self.list = isinstance(self.data, list)
         if self.list:
